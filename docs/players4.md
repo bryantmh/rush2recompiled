@@ -230,3 +230,30 @@ a moved array is moved too, and its entries past the array's end read the new co
   `car_matrix_copy_and_apply_8009ABDC` (0x8009AC00/0x8009AC14) multiply into the car matrix's Y column. 0x800BFC80 is
   inside the camera timer array 0x800BFC7C (one f32 per view), so relocated it read 0.0 for every option and drew the
   car flat.
+
+## Matrix pool
+
+Every scene node drawn in a view takes one 64-byte matrix from the frame's matrix pool: `scene_walk_8007B518` passes the
+cursor `gfx_frame_state_d_80022FE4` to `gfx_build_node_matrix_rot3x3_8007B00C` and `gfx_build_node_matrix_cols_8007B290`
+and bumps it, with no bounds check. The frame setup (`gfx_frame_setup_800B45B4`) points it at the frame's graphics buffer,
+and `rush2_players4_frame_buffers` moves it. It used to start at +0x28000 in the frame's 256 KB block, leaving 96 KB
+(1,536 matrices). A four-player race on an arcade Rush 2049 course (whole-course scenery, thousands of nodes) needs at
+least 0x19700 bytes a frame (measured on Marina arcade; the N64 Marina peaks at 0x10200), so the pool ran past the
+block into the other frame's block (its viewports, projections and root modelviews) and the view vertex buffers at
+0x802D0000. The game rewrote that RAM while the renderer still read the frame, so players 2-4's scenery flickered out,
+or showed at wild angles, from frame to frame. View 0's matrices come first in the pool and stayed whole. Two players
+on the arcade course and four on the N64 Marina stayed inside the 96 KB.
+
+Each frame now has a 1 MB pool of its own above 16 MB (`matrix_pools` in src/players4.cpp, from `recomp::alloc` on
+the first frame), so the game heap keeps its full size. The game writes the pool address into the node's `G_MTX` as a
+full KSEG0 address (0x8007B910-0x8007B918), and `rush2_interp_node_matrix` (src/interpolation.cpp), which already
+replaces every node's `G_MTX` with a side list, wraps it, or its `gEXMatrixFloat`, in `gEXSetRDRAMExtended(1)` / `(0)`
+after a `gEXEnable`, so RT64 reads the full address. That includes nodes past the tracked range, which it used to
+leave as they were. Its `kseg0()` keeps a KSEG0 address whole instead of cutting it to 24 bits, for the CPU reads of
+node matrices (`rush2_interp_get_modelview`). The second display list now has the rest of the frame's block, from
++0x18000 to the end.
+
+Test: `python tools/test_race.py marina_arcade --cars 0,0,0,0 --drones 4 --seconds 46 --env RUSH2_TEST_RACE_BATTLE=1
+--script "1:A:60,1:P2A:60,1:P3A:60,1:P4A:60,..." --shots 18,18.1,...` with all four players driving (`P2A` and so on,
+plus some `P2SL`/`P3SR` steering), then check players 2-4's views in the shots. Run `--peek 80022FE4` on its own:
+with `--peek` the harness records no samples and takes no shots after the first few.

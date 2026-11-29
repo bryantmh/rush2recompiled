@@ -20,7 +20,8 @@ namespace rush2::players4 {
     constexpr uint32_t scissors = 0x8024F030;        // u16 ulx, uly, lrx, lry for views 2 and 3.
     constexpr uint32_t side_dl_start = 0x8024C000;   // Ring of small display lists (src/splitscreen.cpp).
     constexpr uint32_t side_dl_end = 0x8024F000;
-    // 0x80250000-0x802D0000: the frames' graphics buffers; 0x802D0000-0x802E9000: their view vertex buffers (us.toml).
+    // 0x80250000-0x802D0000: the frames' graphics buffers; 0x802D0000-0x802E9000: their view vertex buffers (us.toml);
+    // their matrix pools are above 16 MB (src/players4.cpp, matrix_pools).
 
     // The address of a player's record (0x28 bytes: +0 car, +1 controller port or 5).
     int32_t record(int player);

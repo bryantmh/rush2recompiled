@@ -277,8 +277,10 @@ namespace {
         memcpy(out, r, sizeof(r));
     }
 
+    // A display list address as KSEG0: physical (24 bits) or already KSEG0, which an address above 16 MB is (the
+    // frames' matrix pools, src/players4.cpp).
     uint32_t kseg0(uint32_t addr) {
-        return 0x80000000u | (addr & 0x00FFFFFF);
+        return (addr & 0x80000000u) != 0 ? addr : 0x80000000u | (addr & 0x00FFFFFF);
     }
 
     // Sky clipping (see rush2_interp_poly_end).
@@ -816,30 +818,46 @@ void rush2_interp_node_matrix(uint8_t* rdram, recomp_context* ctx) {
 
     // Nodes past the fixed-point range under an extended draw distance have float matrices (src/draw_distance.cpp).
     // F3DEX2 stores the G_MTX params XORed with G_MTX_PUSH; gEXMatrixFloat takes them the same way.
-    GfxCommand mtx[2];
-    uint32_t mtx_count = 1;
-    mtx[0] = read_command(rdram, cmd_addr);
-    uint32_t params = mtx[0].values.word0 & 0xFF;
-    uint32_t matrix = mtx[0].values.word1;
-    if (rush2::draw_distance_take_float_matrix(matrix)) {
-        gEXMatrixFloat(&mtx[0], matrix, params);
-        mtx_count = 2;
+    // The matrix is in the frame's matrix pool, above 16 MB (src/players4.cpp): RT64 reads it with gEXSetRDRAMExtended
+    // on, which takes the full KSEG0 address (enabling the extended GBI again first: a scene walk outside a race view
+    // may not have).
+    GfxCommand mtx[5];
+    uint32_t mtx_count = 0;
+    GfxCommand game_mtx = read_command(rdram, cmd_addr);
+    uint32_t params = game_mtx.values.word0 & 0xFF;
+    uint32_t matrix = game_mtx.values.word1;
+    const bool extended = matrix >= 0x81000000u;
+    if (extended) {
+        gEXEnable(&mtx[mtx_count++]);
+        gEXSetRDRAMExtended(&mtx[mtx_count++], 1);
+    }
+    const bool is_float = rush2::draw_distance_take_float_matrix(matrix);
+    if (is_float) {
+        gEXMatrixFloat(&mtx[mtx_count], matrix, params);
+        mtx_count += 2;
+    }
+    else {
+        mtx[mtx_count++] = game_mtx;
+    }
+    if (extended) {
+        gEXSetRDRAMExtended(&mtx[mtx_count++], 0);
     }
 
     if (index >= max_nodes || depth < 0 || depth >= max_depth) {
         if (particle_marked) {
-            GfxCommand ended[3] = { mtx[0], mtx[1] };
+            GfxCommand ended[6];
+            for (uint32_t i = 0; i < mtx_count; i++) ended[i] = mtx[i];
             uint32_t count = mtx_count;
             particle_mark(ended, count, 0, false);
             replace_with_call(rdram, cmd_addr, write_side_dl(rdram, ended, count));
         }
-        else if (mtx_count == 2) {
+        else if (is_float || extended) {
             replace_with_call(rdram, cmd_addr, write_side_dl(rdram, mtx, mtx_count));
         }
         return;
     }
-    level_mtx[depth] = read_command(rdram, cmd_addr);
-    level_mtx_float[depth] = mtx_count == 2;
+    level_mtx[depth] = game_mtx;
+    level_mtx_float[depth] = is_float;
 
     // The node's transform (+0x4): 3x3 rotation, then the translation at +0x24 (world space for root nodes).
     // A different transform means the node was reused for another object.
@@ -863,7 +881,7 @@ void rush2_interp_node_matrix(uint8_t* rdram, recomp_context* ctx) {
     uint32_t gen = level_base[depth] + state.gen;
     level_current[depth] = gen;
 
-    GfxCommand cmds[11];
+    GfxCommand cmds[14];   // view space 3, group 2, matrix up to 5, color 1, particle 1
     uint32_t push = (params ^ 1) & 1;
     uint32_t cmd_count = 0;
 

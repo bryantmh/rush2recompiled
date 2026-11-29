@@ -13,7 +13,12 @@
 // from +0x5900 and a second display list (D_80022FDC) from +0x9780. us.toml moves the per-view entries to a four-view
 // layout (viewports +0x00, vertices +0x40, projections +0x80, modelviews +0x180, the shared modelview +0x280), and the
 // buffers move to 256 KB blocks: the display list keeps its place at +0x5900 (the task setup, func_800B4214, assumes
-// it), the second one starts at +0x18000 and the matrix pool at +0x28000.
+// it) and the second one starts at +0x18000. The matrix pool, one matrix per scene node drawn in each view, gets a
+// 1 MB block of its own per frame above 16 MB (matrix_pools, recomp::alloc; src/interpolation.cpp wraps the matrix
+// loads in gEXSetRDRAMExtended): it was at +0x28000 in the frame's block, 96 KB, which a four player race on an arcade
+// Rush 2049 course (thousands of nodes) ran past, at least 0x19400 bytes, into the other frame's block and the view
+// vertex buffers, while the renderer was still reading them. The later views' scenery then flickered out or showed at
+// wild angles frame to frame; view 0's matrices, first in the pool, stayed whole (docs/players4.md#matrix-pool).
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +29,7 @@
 #include <vector>
 
 #include "recomp.h"
+#include "librecomp/addresses.hpp"
 #include "rush2.h"
 #include "rush2_hooks.h"
 #include "online.h"
@@ -118,8 +124,10 @@ namespace {
     constexpr uint32_t task_structs = 0x800D4060;
     constexpr int32_t task_buffer[2] = { 0x58, 0xD8 };
     constexpr uint32_t frame_blocks[2] = { 0x80250000, 0x80290000 };
-    constexpr uint32_t frame_dl2_start = 0x18000;   // Second display list (D_80022FDC, grows up).
-    constexpr uint32_t frame_pool_start = 0x28000;  // Matrix pool (D_80022FE4, grows up).
+    constexpr uint32_t frame_dl2_start = 0x18000;   // Second display list (D_80022FDC, grows up to the block's end).
+    // Matrix pools (D_80022FE4, grow up), one per frame block, above 16 MB: made on the first frame.
+    constexpr uint32_t matrix_pool_size = 0x100000;   // 16384 matrices; a four player arcade race uses about 0x19700
+    uint32_t matrix_pools[2] = {};
     constexpr uint32_t view_matrices = 0x80022FE0;
     constexpr uint32_t matrix_pool = 0x80022FE4;
     constexpr uint32_t dl_cursor = 0x80022FD8;
@@ -1193,10 +1201,15 @@ void rush2_players4_frame_views(uint8_t* rdram, recomp_context* ctx) {
 }
 
 // func_800B45B4 (frame setup), after it sets the frame's graphics buffer pointers from the task. Moves the matrix pool
-// and the second display list to their places in the bigger buffer.
+// to the frame's own pool and the second display list to its place in the bigger buffer.
 void rush2_players4_frame_buffers(uint8_t* rdram, recomp_context* ctx) {
     uint32_t base = (uint32_t)MEM_W(0, (int32_t)view_matrices);
-    MEM_W(0, (int32_t)matrix_pool) = (int32_t)(base + frame_pool_start);
+    if (matrix_pools[0] == 0) {
+        for (uint32_t& pool : matrix_pools) {
+            pool = (uint32_t)((uint8_t*)recomp::alloc(rdram, matrix_pool_size) - rdram) + 0x80000000u;
+        }
+    }
+    MEM_W(0, (int32_t)matrix_pool) = (int32_t)matrix_pools[base >= frame_blocks[1] ? 1 : 0];
     MEM_W(0, (int32_t)dl2_cursor) = (int32_t)(base + frame_dl2_start);
 
     // The controller thread (func_80076DE0) reads only the ports its map (D_8010C150, -1 = none) had a controller on

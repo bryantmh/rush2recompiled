@@ -706,10 +706,10 @@ ref = "docs/functions/rush2_globals.md#rush-2-global-variables"
 vram = 0x80022FE4
 name = "gfx_frame_state_d"
 type = "u32"
-desc = "Gfx frame state word written by init, frame setup, scene_walk. (low confidence)"
+desc = "Matrix pool cursor: the next free 64-byte Mtx of the frame, taken by each scene node drawn in a view (scene_walk_8007B518 passes it to the node matrix builders and bumps it, no bounds check). Set per frame by gfx_frame_setup_800B45B4, then moved by rush2_players4_frame_buffers to the frame's own 1 MB pool above 16 MB (recomp::alloc; rush2_interp_node_matrix wraps the G_MTX in gEXSetRDRAMExtended)."
 area = "render"
-status = "inferred"
-ref = "docs/functions/rush2_globals.md#rush-2-global-variables"
+status = "verified"
+ref = "docs/players4.md#matrix-pool"
 
 [[var]]
 vram = 0x80022FE8
