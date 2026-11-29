@@ -229,6 +229,41 @@ once at the end: identical hashes (2.4 million random TMEM and tile cases agains
 version, on the PC and the Deck), 2.7x faster for CI8 and 1.4x for CI4 on the Deck, and the graphics thread's hashing
 samples fell 54% in the same race while it drew 50% more frames.
 
+### Cube map reflections and car lights
+
+Car Sheen = CubeMap redraws the six faces of the nearest car's cube map every redraw (30 or 15 a second), and each face
+drew every draw of the view: on the Deck a redraw cost 4.5 to 6.3 ms of GPU, and the render thread spent 42% of its
+time in RADV recording the six copies of each draw. `FramebufferRenderer::cubeFaceMasks` now works out each draw's box in
+the cube's space on the CPU (every vertex at both ends of its interpolation, `pos` and `pos - vel`, through the
+interpolated world transform, as RSPProcessCS.hlsl places it, with a margin for the GPU's rounding) and leaves a draw
+off the faces whose frustum (four sides and near plane) it lies wholly outside. A draw with a vertex whose screen XY the
+game overrides keeps every face. The Heights NIGHT with 7 drones: 82% of draw faces skipped, about 3000 draws a redraw.
+`RUSH2_GPU_LOG` prints `[cube]` lines with the share; `RUSH2_CUBE_CULL=0` draws everything, and `RUSH2_CUBE_CULL=invert`
+draws only what would be skipped (a check: the car's reflection then shows nothing but the clear color, which it did
+on a day track (`test_race.py 0`), where the culled run reflects the sky).
+
+Deck, same race and settings (frames per second each second of the race, worst to best, mean):
+
+| Car Sheen | Before | Culled |
+|---|---|---|
+| Cube Map, 30 a second | 25 to 59 | 33 to 90 (mean 64) |
+| Cube Map, 15 a second | | 49 to 90 (mean 69) |
+| Original | 77 to 90 | 66 to 90 (mean 86) |
+
+A redraw now costs 1.0 to 1.5 ms of GPU (was 4.5 to 6.3), RADV is out of the render thread's top symbols, and
+`cubeFaceMasks` takes about 2% of the graphics and render threads' samples. The frame's GPU time is 7.2 ms mean (8.8
+worst), under the 11.1 ms of 90 Hz; the graphics thread (TLUT hashing still its largest part) and the render thread
+are what's left in the bunched stretches.
+
+Car lights copied the whole color target for the composite and composited one box round every lamp on screen (cars
+spread across the screen made it most of the screen). The copy and the composite now run over each lamp's light and
+glow boxes grown by 4 pixels (how far the composite reads light past them) and merged where they overlap. The copy is
+CarLightCompositePS.hlsl built with `SCENE_COPY` (`ShaderLibrary::carSceneCopy`, per sample with multisampling: D3D12
+can't copy part of a multisampled texture). Pixels left out had no light and no glow, which the composite leaves as
+they are, so the picture is the same. On the Deck it saves next to nothing (copy 0.38 ms, composite 1.13 to 1.25 ms
+either way): at 1280x800 the player's own headlight pool and the drones' lamps cover most of the screen. The lamps'
+light pass (about 2 ms there) is the larger part of the car lights' 3.5 ms.
+
 Windows comparisons need a quiet machine: other projects' live tests (a game running in the background) cost a
 pipelined Heights NIGHT run half its frame rate once; runs interleaved under the same load (pipelined 151 to 173 fps,
 serial 110 to 150) were consistent.

@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 79dfc38..4a08a68 100644
+index 79dfc38..448c9b3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -504,6 +504,8 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
@@ -19,7 +19,7 @@ index 79dfc38..4a08a68 100644
  build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl")
  build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl" "src/shaders/RSPVertexTestZCSMS.hlsl" "-D MULTISAMPLING")
  build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl")
-@@ -550,7 +553,23 @@ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/Video
+@@ -550,7 +553,25 @@ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/Video
  build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSPixel.hlsl" "-D PIXEL_ANTIALIASING")
  build_vertex_shader( rt64 "src/shaders/FullScreenVS.hlsl")
  build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
@@ -40,6 +40,8 @@ index 79dfc38..4a08a68 100644
 +build_pixel_shader(  rt64 "src/shaders/CarGlowPS.hlsl" "src/shaders/CarGlowPSMS.hlsl" "-D MULTISAMPLING")
 +build_pixel_shader(  rt64 "src/shaders/CarLightCompositePS.hlsl")
 +build_pixel_shader(  rt64 "src/shaders/CarLightCompositePS.hlsl" "src/shaders/CarLightCompositePSMS.hlsl" "-D MULTISAMPLING")
++build_pixel_shader(  rt64 "src/shaders/CarLightCompositePS.hlsl" "src/shaders/CarSceneCopyPS.hlsl" "-D SCENE_COPY")
++build_pixel_shader(  rt64 "src/shaders/CarLightCompositePS.hlsl" "src/shaders/CarSceneCopyPSMS.hlsl" "-D SCENE_COPY" "-D MULTISAMPLING")
  build_pixel_shader(  rt64 "src/shaders/DebugPS.hlsl")
  build_pixel_shader(  rt64 "src/shaders/Im3DPS.hlsl")
  build_pixel_shader(  rt64 "src/shaders/PostProcessPS.hlsl")
@@ -838,7 +840,7 @@ index c29e4b2..f865c16 100644
          void processRDPLists(uint32_t dlStartAdddress, DisplayList* dlStart, DisplayList* dlEnd);
          void processDisplayLists(uint32_t dlStartAdddress, DisplayList *dlStart);
 diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
-index 3227ab1..9214876 100644
+index 3227ab1..2c50042 100644
 --- a/src/hle/rt64_present_queue.cpp
 +++ b/src/hle/rt64_present_queue.cpp
 @@ -10,6 +10,9 @@
@@ -867,7 +869,7 @@ index 3227ab1..9214876 100644
  
                  RenderTargetKey colorTargetKey(fbAddress, scratchFb.width, scratchFb.siz, Framebuffer::Type::Color);
                  colorTarget = &targetManager.get(colorTargetKey, true);
-@@ -400,9 +405,19 @@ namespace RT64 {
+@@ -400,9 +405,39 @@ namespace RT64 {
  
                  RenderCommandSemaphore *waitSemaphore = drawSemaphores[swapChainIndex].get();
                  presentTimestamp = Timer::current();
@@ -875,19 +877,39 @@ index 3227ab1..9214876 100644
                  swapChainValid = ext.swapChain->present(swapChainIndex, &waitSemaphore, 1);
 +                if (presentProfileMark != nullptr) presentProfileMark(0);
                  presentProfiler.logAndRestart();
-             }
++
++                // Rush 2 recomp: RUSH2_GPU_LOG also prints the frames presented each second and the longest gap between two,
++                // as "[fps]" lines: the drops a player sees, where the "[gpu]" lines give means.
++                static const bool fpsLog = (getenv("RUSH2_GPU_LOG") != nullptr);
++                if (fpsLog) {
++                    static Timestamp windowStart = presentTimestamp, lastPresent = presentTimestamp;
++                    static uint32_t windowPresents = 0;
++                    static int64_t windowLongestMicro = 0;
++                    windowPresents++;
++                    windowLongestMicro = std::max(windowLongestMicro, Timer::deltaMicroseconds(lastPresent, presentTimestamp));
++                    lastPresent = presentTimestamp;
++                    const int64_t windowMicro = Timer::deltaMicroseconds(windowStart, presentTimestamp);
++                    if (windowMicro >= 1000000) {
++                        fprintf(stderr, "[fps] %.1f (%u presents in %.2f s), longest gap %.1f ms\n", windowPresents * 1e6 / double(windowMicro),
++                            windowPresents, windowMicro / 1e6, windowLongestMicro / 1000.0);
++                        windowStart = presentTimestamp;
++                        windowPresents = 0;
++                        windowLongestMicro = 0;
++                    }
++                }
++            }
 +
 +            // Rush 2 recomp: at a variable refresh rate the workload queue waits for this before it draws the next frame.
 +            {
 +                std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
 +                frameCounters.shown = i + 1;
-+            }
+             }
 +
 +            ext.sharedResources->interpolatedCondition.notify_all();
          }
      }
  
-@@ -411,6 +426,7 @@ namespace RT64 {
+@@ -411,6 +446,7 @@ namespace RT64 {
              std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
              InterpolatedFrameCounters &frameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
              frameCounters.presented = frameCounters.count;
@@ -895,7 +917,7 @@ index 3227ab1..9214876 100644
          }
  
          ext.sharedResources->interpolatedCondition.notify_all();
-@@ -447,7 +463,9 @@ namespace RT64 {
+@@ -447,7 +483,9 @@ namespace RT64 {
          int processCursor = -1;
          bool skipPresent = false;
          uint32_t displayTimingRate = UINT32_MAX;
@@ -906,7 +928,7 @@ index 3227ab1..9214876 100644
          bool swapChainValid = !ext.swapChain->needsResize();
          while (presentThreadRunning) {
              {
-@@ -489,10 +507,16 @@ namespace RT64 {
+@@ -489,10 +527,16 @@ namespace RT64 {
                      ext.sharedResources->setSwapChainRate(std::min(ext.appWindow->getRefreshRate(), displayTimingRate));
                  }
  
@@ -1430,7 +1452,7 @@ index 7a8c13b..c1aaabd 100644
          GameConfiguration gameConfig;
          uint32_t displayListAddress;
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
-index 5a331aa..0e1f8c2 100644
+index 5a331aa..ba91669 100644
 --- a/src/hle/rt64_workload_queue.cpp
 +++ b/src/hle/rt64_workload_queue.cpp
 @@ -7,10 +7,14 @@
@@ -1488,7 +1510,7 @@ index 5a331aa..0e1f8c2 100644
 +        // Rush 2 recomp: and five per car lights submit and three per ambient occlusion submit for RUSH2_GPU_LOG. Only
 +        // with the log: every slot is read back each frame, and on Vulkan a slot never written fails the whole read
 +        // (VK_NOT_READY, an error line per frame: issue 98).
-+        queryPool = ext.device->createQueryPool(gpuLog ? OcclusionQueryFirst + OcclusionQueryLimit * OcclusionQueryStride : 2);
++        queryPool = ext.device->createQueryPool(gpuLog ? GPULogQueryCount : 2);
  
          projectionProcessor.setup(ext.workloadGraphicsWorker);
          transformProcessor.setup(ext.workloadGraphicsWorker);
@@ -1536,7 +1558,7 @@ index 5a331aa..0e1f8c2 100644
              workloadConfig.targetRate = ext.sharedResources->swapChainRate;
              break;
          case UserConfiguration::RefreshRate::Manual:
-@@ -699,7 +750,10 @@ namespace RT64 {
+@@ -699,7 +750,11 @@ namespace RT64 {
  
              workerMutex.lock();
              ext.workloadGraphicsWorker->commandList->begin();
@@ -1545,10 +1567,11 @@ index 5a331aa..0e1f8c2 100644
 +            framebufferRenderer->carLightQueryPool = gpuLog ? queryPool.get() : nullptr;
 +            framebufferRenderer->carLightQueryCount = 0;
 +            framebufferRenderer->occlusionQueryCount = 0;
++            framebufferRenderer->reflectionQueryCount = 0;
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
              framebufferRenderer->endFramebuffers(ext.workloadGraphicsWorker, &workload.drawBuffers, &workload.outputBuffers, workloadConfig.raytracingEnabled);
              framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
-@@ -838,19 +892,103 @@ namespace RT64 {
+@@ -838,19 +893,125 @@ namespace RT64 {
              }
  
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 1);
@@ -1565,6 +1588,12 @@ index 5a331aa..0e1f8c2 100644
 +                for (uint32_t q = framebufferRenderer->occlusionQueryCount; q < OcclusionQueryLimit; q++) {
 +                    for (uint32_t k = 0; k < OcclusionQueryStride; k++) {
 +                        ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), OcclusionQueryFirst + q * OcclusionQueryStride + k);
++                    }
++                }
++
++                for (uint32_t q = framebufferRenderer->reflectionQueryCount; q < ReflectionQueryLimit; q++) {
++                    for (uint32_t k = 0; k < ReflectionQueryStride; k++) {
++                        ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), ReflectionQueryFirst + q * ReflectionQueryStride + k);
 +                    }
 +                }
 +            }
@@ -1584,7 +1613,8 @@ index 5a331aa..0e1f8c2 100644
 +            RenderQueryPool *framePool = queryPool.get();
 +            const uint32_t frameCarLightQueries = framebufferRenderer->carLightQueryCount;
 +            const uint32_t frameOcclusionQueries = framebufferRenderer->occlusionQueryCount;
-+            auto finishFrame = [this, framePool, frameCarLightQueries, frameOcclusionQueries]() {
++            const uint32_t frameReflectionQueries = framebufferRenderer->reflectionQueryCount;
++            auto finishFrame = [this, framePool, frameCarLightQueries, frameOcclusionQueries, frameReflectionQueries]() {
 +                // Update the GPU profiler with the results from the timestamps of the frame.
 +                framePool->queryResults();
 +                const uint64_t *frameTimestamps = framePool->getResults();
@@ -1595,7 +1625,17 @@ index 5a331aa..0e1f8c2 100644
 +                if (gpuLog) {
 +                    static double gpuSum = 0.0, lightSum = 0.0, partSum[4] = {};
 +                    static uint32_t gpuCount = 0, lightCount = 0;
-+                    gpuSum += double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
++                    static double gpuMax = 0.0, reflectionSum = 0.0;
++                    static uint32_t reflectionCount = 0;
++                    const double frameGPU = double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
++                    gpuSum += frameGPU;
++                    gpuMax = std::max(gpuMax, frameGPU);
++                    for (uint32_t q = 0; q < frameReflectionQueries; q++) {
++                        const uint64_t *t = &frameTimestamps[ReflectionQueryFirst + q * ReflectionQueryStride];
++                        reflectionSum += double(t[1] - t[0]) / 1000000.0;
++                        reflectionCount++;
++                    }
++
 +                    for (uint32_t q = 0; q < frameCarLightQueries; q++) {
 +                        const uint64_t *t = &frameTimestamps[2 + q * CarLightQueryStride];
 +                        lightSum += double(t[4] - t[0]) / 1000000.0;
@@ -1613,9 +1653,14 @@ index 5a331aa..0e1f8c2 100644
 +
 +                    lightCount += (frameCarLightQueries > 0) ? 1 : 0;
 +                    if (++gpuCount == 120) {
-+                        fprintf(stderr, "[gpu] workload %.3f ms, car lights %.3f ms (light %.3f, glow %.3f, copy %.3f, composite %.3f; %u of %u workloads), ambient occlusion %.3f ms (occlusion %.3f, apply %.3f)\n",
-+                            gpuSum / gpuCount, lightSum / gpuCount, partSum[0] / gpuCount, partSum[1] / gpuCount, partSum[2] / gpuCount, partSum[3] / gpuCount, lightCount, gpuCount,
-+                            (occlusionSum[0] + occlusionSum[1]) / gpuCount, occlusionSum[0] / gpuCount, occlusionSum[1] / gpuCount);
++                        // Also the worst workload's time, and the cube map redraws' mean per redraw (a redraw's cost lands on one frame).
++                        fprintf(stderr, "[gpu] workload %.3f ms (worst %.3f), car lights %.3f ms (light %.3f, glow %.3f, copy %.3f, composite %.3f; %u of %u workloads), ambient occlusion %.3f ms (occlusion %.3f, apply %.3f), cube maps %.3f ms a redraw (%u redraws)\n",
++                            gpuSum / gpuCount, gpuMax, lightSum / gpuCount, partSum[0] / gpuCount, partSum[1] / gpuCount, partSum[2] / gpuCount, partSum[3] / gpuCount, lightCount, gpuCount,
++                            (occlusionSum[0] + occlusionSum[1]) / gpuCount, occlusionSum[0] / gpuCount, occlusionSum[1] / gpuCount,
++                            reflectionCount ? reflectionSum / reflectionCount : 0.0, reflectionCount);
++                        gpuMax = 0.0;
++                        reflectionSum = 0.0;
++                        reflectionCount = 0;
 +                        gpuSum = 0.0;
 +                        lightSum = 0.0;
 +                        for (double &v : partSum) {
@@ -1629,7 +1674,9 @@ index 5a331aa..0e1f8c2 100644
 +                        lightCount = 0;
 +                    }
 +                }
-+
+ 
+-            // Indicate to the texture cache it's safe to delete the textures if no locks are active.
+-            ext.textureCache->decrementLock();
 +                // Indicate to the texture cache it's safe to delete the textures if no locks are active.
 +                ext.textureCache->decrementLock();
 +            };
@@ -1646,9 +1693,7 @@ index 5a331aa..0e1f8c2 100644
 +                        }
 +                    } });
 +                }
- 
--            // Indicate to the texture cache it's safe to delete the textures if no locks are active.
--            ext.textureCache->decrementLock();
++
 +                completionCondition.notify_all();
 +                workerMutex.unlock();
 +            }
@@ -1660,7 +1705,7 @@ index 5a331aa..0e1f8c2 100644
          }
  
          if ((overrideTarget != nullptr) && !usingMSAA) {
-@@ -888,6 +1026,16 @@ namespace RT64 {
+@@ -888,6 +1049,16 @@ namespace RT64 {
          uint32_t displayRateForTicks = 0;
          int processCursor = -1;
          bool frameReduction = false;
@@ -1677,7 +1722,7 @@ index 5a331aa..0e1f8c2 100644
          while (threadsRunning) {
              {
                  std::unique_lock<std::mutex> cursorLock(cursorMutex);
-@@ -997,9 +1145,47 @@ namespace RT64 {
+@@ -997,9 +1168,47 @@ namespace RT64 {
                      }
                  }
  
@@ -1726,7 +1771,7 @@ index 5a331aa..0e1f8c2 100644
                      logicalTicks += workloadConfig.targetRate;
                      displayFrames = uint32_t((logicalTicks - displayTicks) / workload.viOriginalRate);
                      deltaTimeMs = 1.0f / float(workloadConfig.targetRate);
-@@ -1040,6 +1226,7 @@ namespace RT64 {
+@@ -1040,6 +1249,7 @@ namespace RT64 {
                  curFrameCounters.skipped = false;
                  curFrameCounters.presented = 0;
                  curFrameCounters.available = 0;
@@ -1734,7 +1779,7 @@ index 5a331aa..0e1f8c2 100644
                  curFrameCounters.count = displayFrames;
  
                  // Create as many render targets as required to store the interpolated targets.
-@@ -1064,9 +1251,10 @@ namespace RT64 {
+@@ -1064,9 +1274,10 @@ namespace RT64 {
                  uint32_t targetIndex = 0;
                  uint32_t framesRendered = 0;
                  int64_t renderTimeTotalMicro = 0;
@@ -1746,7 +1791,7 @@ index 5a331aa..0e1f8c2 100644
                          const int64_t currentTimeMicro = workloadTimer.elapsedMicroseconds() - setupTimeMicro;
                          const int64_t expectedTimeMicro = frame * maxTimePerFrameMicro;
                          const int64_t measuredFrameMicro = renderTimeTotalMicro / framesRendered;
-@@ -1079,11 +1267,81 @@ namespace RT64 {
+@@ -1079,11 +1290,81 @@ namespace RT64 {
  
                      RenderTarget *overrideTarget = nullptr;
                      uint32_t overrideModifier = 0;
@@ -1829,7 +1874,7 @@ index 5a331aa..0e1f8c2 100644
                          // Override the render target.
                          if (usingMSAA || (frame > 0)) {
                              overrideTarget = interpolatedTargets[targetIndex].get();
-@@ -1116,6 +1374,57 @@ namespace RT64 {
+@@ -1116,6 +1397,57 @@ namespace RT64 {
                          ext.workloadExtrasUploader->submit(ext.workloadGraphicsWorker, { extrasUpload });
                      }
  
@@ -1887,7 +1932,7 @@ index 5a331aa..0e1f8c2 100644
                      int64_t renderTimeMicro = workloadTimer.elapsedMicroseconds();
                      threadRenderFrame(curFrame, prevFrame, workloadConfig, workload.debuggerRenderer, workload.debuggerCamera, curFrameWeight, prevFrameWeight, deltaTimeMs,
                          interpolationTargetKey, interpolationTargetFbPairIndex, overrideTarget, overrideModifier, velocityUploaderUsed, uploadExtras, tileInterpolationUsed, lookAtInterpolationUsed);
-@@ -1123,16 +1432,23 @@ namespace RT64 {
+@@ -1123,16 +1455,23 @@ namespace RT64 {
                      // Add total time the frame took to render.
                      renderTimeTotalMicro += workloadTimer.elapsedMicroseconds() - renderTimeMicro;
  
@@ -1914,7 +1959,7 @@ index 5a331aa..0e1f8c2 100644
                          }
  
                          {
-@@ -1150,8 +1466,22 @@ namespace RT64 {
+@@ -1150,8 +1489,22 @@ namespace RT64 {
                      }
  
                      framesRendered++;
@@ -1937,7 +1982,7 @@ index 5a331aa..0e1f8c2 100644
                  // Set the skipped parameter on the frame counter if the workload wasn't skipped but some of its frames were.
                  if (skippedFrames && !skipWorkloadNow) {
                      {
-@@ -1176,6 +1506,55 @@ namespace RT64 {
+@@ -1176,6 +1529,55 @@ namespace RT64 {
          }
      }
      
@@ -1993,7 +2038,7 @@ index 5a331aa..0e1f8c2 100644
      void WorkloadQueue::idleThreadLoop() {
          // Beware traveler as you enter the zone of dirty driver hacks. Given N64 games are not exactly a demanding thing to render
          // nowadays for modern GPUs and due to how the plugin's cooperative multiqueue system works, it's sometimes just not possible
-@@ -1196,7 +1575,8 @@ namespace RT64 {
+@@ -1196,7 +1598,8 @@ namespace RT64 {
          Thread::setCurrentThreadName("RT64 Idle");
  
          const ShaderRecord &idle = ext.shaderLibrary->idle;
@@ -2003,7 +2048,7 @@ index 5a331aa..0e1f8c2 100644
          while (threadsRunning) {
              {
                  std::unique_lock<std::mutex> idleLock(idleMutex);
-@@ -1212,8 +1592,8 @@ namespace RT64 {
+@@ -1212,8 +1615,8 @@ namespace RT64 {
                      commandList->setComputePipelineLayout(idle.pipelineLayout.get());
                      commandList->dispatch(1, 1, 1);
                      commandList->end();
@@ -2242,15 +2287,16 @@ index 69a82ac..478fd47 100644
          uint32_t TMEM;
          uint32_t RGBA32;
 diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
-index 9fae0d4..72c4473 100644
+index 9fae0d4..b86d4d2 100644
 --- a/src/render/rt64_framebuffer_renderer.cpp
 +++ b/src/render/rt64_framebuffer_renderer.cpp
-@@ -3,15 +3,22 @@
+@@ -3,15 +3,23 @@
  //
  
  #include "rt64_framebuffer_renderer.h"
 +#include "rt64_retire_bin.h"
 +
++#include <bitset>
 +#include <cfloat>
 +#include <map>
 +#include <unordered_map>
@@ -2268,7 +2314,7 @@ index 9fae0d4..72c4473 100644
  
  #include "rt64_descriptor_sets.h"
  #include "rt64_render_worker.h"
-@@ -50,8 +57,14 @@ namespace interop {
+@@ -50,8 +58,14 @@ namespace interop {
  };
  
  namespace RT64 {
@@ -2284,7 +2330,7 @@ index 9fae0d4..72c4473 100644
      RenderRect convertFixedRect(FixedRect rect, hlslpp::float2 resScale, int32_t fbWidth, float aspectRatioScale, float extOriginPercentage, int32_t horizontalMisalignment, uint16_t leftOrigin, uint16_t rightOrigin) {
          if (!rect.isNull()) {
              auto computeOrigin = [=](uint16_t origin) {
-@@ -169,6 +182,11 @@ namespace RT64 {
+@@ -169,6 +183,11 @@ namespace RT64 {
      
      void FramebufferRenderer::resetFramebuffers(RenderWorker *worker, bool ubershadersVisible, float ditherNoiseStrength, const RenderMultisampling &multisampling) {
          instanceDrawCallVector.clear();
@@ -2296,7 +2342,7 @@ index 9fae0d4..72c4473 100644
          hitGroupVector.clear();
          renderIndicesVector.clear();
          rspSmoothNormalVector.clear();
-@@ -221,6 +239,8 @@ namespace RT64 {
+@@ -221,6 +240,8 @@ namespace RT64 {
          textureCacheReplacementMapEnabled = textureCache->textureMap.replacementMapEnabled;
          dynamicTextureViewVector.clear();
          dynamicTextureBarrierVector.clear();
@@ -2305,7 +2351,7 @@ index 9fae0d4..72c4473 100644
      }
  
      void FramebufferRenderer::createGPUTiles(const DrawCallTile *callTiles, uint32_t callTileCount, interop::GPUTile *dstGPUTiles, const FramebufferManager *fbManager, 
-@@ -250,6 +270,9 @@ namespace RT64 {
+@@ -250,6 +271,9 @@ namespace RT64 {
                      gpuTile.flags.fromCopy = true;
                      gpuTile.flags.rawTMEM = false;
                      gpuTile.flags.hasMipmaps = false;
@@ -2315,7 +2361,7 @@ index 9fae0d4..72c4473 100644
                  }
              }
              else {
-@@ -258,34 +281,49 @@ namespace RT64 {
+@@ -258,34 +282,49 @@ namespace RT64 {
                  bool textureReplaced = false;
                  bool hasMipmaps = false;
                  bool shiftedByHalf = false;
@@ -2377,7 +2423,7 @@ index 9fae0d4..72c4473 100644
          return dstIndex;
      }
      
-@@ -312,6 +350,7 @@ namespace RT64 {
+@@ -312,6 +351,7 @@ namespace RT64 {
          
          const bool createSet = (descTextureSet == nullptr) || (descTextureSet->textureCacheSize < (textureCacheSize + 1));
          if (createSet) {
@@ -2385,7 +2431,7 @@ index 9fae0d4..72c4473 100644
              descTextureSet = std::make_unique<FramebufferRendererDescriptorTextureSet>(worker->device, ((textureCacheSize + 1) * 3) / 2);
          }
  
-@@ -470,7 +509,7 @@ namespace RT64 {
+@@ -470,7 +510,7 @@ namespace RT64 {
          bool previousVertexTestZ = false;
          const RenderPipeline *previousPipeline = nullptr;
          RenderRect previousScissor;
@@ -2394,7 +2440,7 @@ index 9fae0d4..72c4473 100644
          RenderDescriptorSet *descRealFbSet = framebuffer.descRealFbSet->get();
          RenderDescriptorSet *descDummyFbSet = framebuffer.descDummyFbSet->get();
  
-@@ -508,92 +547,690 @@ namespace RT64 {
+@@ -508,92 +548,765 @@ namespace RT64 {
              }
          };
  
@@ -2546,15 +2592,15 @@ index 9fae0d4..72c4473 100644
 +            if (pass.done || !pass.fogged || !pass.hasSky || !pass.rectSet || (pass.cb.haze <= 0.0f)) {
 +                return;
 +            }
- 
--                    previousCallType = drawCall.type;
++
 +            pass.done = true;
 +            const RenderRect rect(std::max(pass.rect.left, 0), std::max(pass.rect.top, 0),
 +                std::min(pass.rect.right, int32_t(colorTarget->width)), std::min(pass.rect.bottom, int32_t(colorTarget->height)));
 +            if (rect.isEmpty()) {
 +                return;
 +            }
-+
+ 
+-                    previousCallType = drawCall.type;
 +            RenderDevice *device = worker->device;
 +            if (fbStorage->colorOnly == nullptr) {
 +                const RenderTexture *colorTexture = colorTarget->texture.get();
@@ -2657,6 +2703,67 @@ index 9fae0d4..72c4473 100644
 +            // pixels), up to two past its half of the area: cleared too.
 +            const RenderRect lightClear(std::max(area.left / 2 - 2, 0), std::max(area.top / 2 - 2, 0), std::min((area.right + 1) / 2 + 2, halfWidth), std::min((area.bottom + 1) / 2 + 2, halfHeight));
 +
++            // The boxes the scene's copy and the composite run over: each lamp's light and glow boxes, grown by the 4 full
++            // resolution pixels its light can reach past them in the composite (a light pixel stands for up to 2 full
++            // resolution ones, read up to 3 away), within the area, overlapping ones merged. Every pixel of the area
++            // outside them has no light and no glow, which the composite leaves as it is (it discards it or, at a depth
++            // edge, writes the scene's own color back), so running over fewer pixels changes none. Lamps far apart (cars
++            // spread over the screen) no longer copy and composite the whole box round all of them.
++            thread_local std::vector<RenderRect> compositeRects;
++            compositeRects.clear();
++            for (int32_t group : pendingCarLights) {
++                const CarLightGroup &g = carLightGroups[group];
++                for (uint32_t k = 0; k < g.count; k++) {
++                    const CarLightPass &pass = carLightPasses[g.first + k];
++                    RenderRect r;
++                    bool any = false;
++                    if (!pass.rect.isEmpty()) {
++                        // Back to full resolution (it was halved outward above).
++                        grow(r, any, RenderRect(pass.rect.left * 2, pass.rect.top * 2, pass.rect.right * 2, pass.rect.bottom * 2));
++                    }
++
++                    if (!pass.glowRect.isEmpty()) {
++                        grow(r, any, pass.glowRect);
++                    }
+ 
+-                // A new pass must be started if decals are required and something wrote to the depth buffer before this call.
+-                const interop::OtherMode otherMode = triangles.shaderDesc.otherMode;
+-                bool depthDecal = (otherMode.zMode() == ZMODE_DEC);
+-                bool depthWrite = otherMode.zUpd();
+-                if (depthDecal) {
+-                    switchToDepthRead();
++                    if (!any) {
++                        continue;
++                    }
++
++                    r = RenderRect(std::max(r.left - 4, area.left), std::max(r.top - 4, area.top), std::min(r.right + 4, area.right), std::min(r.bottom + 4, area.bottom));
++                    if (!r.isEmpty()) {
++                        compositeRects.emplace_back(r);
++                    }
+                 }
+-                else if (!depthDecal && depthWrite) {
+-                    switchToDepthWrite();
++            }
++
++            auto overlaps = [](const RenderRect &a, const RenderRect &b) {
++                return (a.left < b.right) && (b.left < a.right) && (a.top < b.bottom) && (b.top < a.bottom);
++            };
++
++            for (bool merged = true; merged; ) {
++                merged = false;
++                for (size_t a = 0; (a < compositeRects.size()) && !merged; a++) {
++                    for (size_t b = a + 1; b < compositeRects.size(); b++) {
++                        if (overlaps(compositeRects[a], compositeRects[b])) {
++                            bool any = true;
++                            grow(compositeRects[a], any, compositeRects[b]);
++                            compositeRects.erase(compositeRects.begin() + b);
++                            merged = true;
++                            break;
++                        }
++                    }
+                 }
++            }
++
 +            const bool timed = (carLightQueryPool != nullptr) && (carLightQueryCount < CarLightQueryLimit);
 +            if (timed) {
 +                worker->commandList->writeTimestamp(carLightQueryPool, 2 + carLightQueryCount * CarLightQueryStride);
@@ -2672,6 +2779,8 @@ index 9fae0d4..72c4473 100644
 +                RetireBin::retire(fbStorage->carLightTexture);
 +                RetireBin::retire(fbStorage->carGlowTexture);
 +                RetireBin::retire(fbStorage->carSceneTexture);
++                RetireBin::retire(fbStorage->carSceneFramebuffer);
++                RetireBin::retire(fbStorage->carSceneCopySet);
 +                fbStorage->carLightTexture = device->createTexture(RenderTextureDesc::ColorTarget(uint32_t(halfWidth), uint32_t(halfHeight), RenderFormat::R16G16B16A16_FLOAT));
 +                fbStorage->carGlowTexture = device->createTexture(RenderTextureDesc::ColorTarget(colorTarget->width, colorTarget->height, RenderFormat::R16G16B16A16_FLOAT));
 +                fbStorage->carSceneTexture = device->createTexture(RenderTextureDesc::ColorTarget(colorTarget->width, colorTarget->height, colorTarget->format, colorTarget->multisampling));
@@ -2684,6 +2793,13 @@ index 9fae0d4..72c4473 100644
 +                fbStorage->carLightCompositeSet->setTexture(fbStorage->carLightCompositeSet->gLight, fbStorage->carLightTexture.get(), RenderTextureLayout::SHADER_READ);
 +                fbStorage->carLightCompositeSet->setTexture(fbStorage->carLightCompositeSet->gGlow, fbStorage->carGlowTexture.get(), RenderTextureLayout::SHADER_READ);
 +                fbStorage->carLightCompositeSet->setTexture(fbStorage->carLightCompositeSet->gDepth, depthTarget->texture.get(), RenderTextureLayout::DEPTH_READ, depthTarget->textureView.get());
++                const RenderTexture *sceneTexture = fbStorage->carSceneTexture.get();
++                fbStorage->carSceneFramebuffer = device->createFramebuffer(RenderFramebufferDesc(&sceneTexture, 1));
++                fbStorage->carSceneCopySet = std::make_unique<CarLightCompositeDescriptorSet>(device);
++                fbStorage->carSceneCopySet->setTexture(fbStorage->carSceneCopySet->gScene, colorTarget->texture.get(), RenderTextureLayout::SHADER_READ);
++                fbStorage->carSceneCopySet->setTexture(fbStorage->carSceneCopySet->gLight, fbStorage->carLightTexture.get(), RenderTextureLayout::SHADER_READ);
++                fbStorage->carSceneCopySet->setTexture(fbStorage->carSceneCopySet->gGlow, fbStorage->carGlowTexture.get(), RenderTextureLayout::SHADER_READ);
++                fbStorage->carSceneCopySet->setTexture(fbStorage->carSceneCopySet->gDepth, depthTarget->texture.get(), RenderTextureLayout::DEPTH_READ, depthTarget->textureView.get());
 +                fbStorage->carLightWidth = colorTarget->width;
 +                fbStorage->carLightHeight = colorTarget->height;
 +                fbStorage->carLightColorTexture = colorTarget->texture.get();
@@ -2711,13 +2827,7 @@ index 9fae0d4..72c4473 100644
 +                RenderTextureBarrier(fbStorage->carLightTexture.get(), RenderTextureLayout::COLOR_WRITE),
 +                RenderTextureBarrier(fbStorage->carGlowTexture.get(), RenderTextureLayout::COLOR_WRITE)
 +            };
- 
--                // A new pass must be started if decals are required and something wrote to the depth buffer before this call.
--                const interop::OtherMode otherMode = triangles.shaderDesc.otherMode;
--                bool depthDecal = (otherMode.zMode() == ZMODE_DEC);
--                bool depthWrite = otherMode.zUpd();
--                if (depthDecal) {
--                    switchToDepthRead();
++
 +            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, lightWrite, uint32_t(std::size(lightWrite)));
 +
 +            // The lamps' light, at half resolution.
@@ -2736,16 +2846,20 @@ index 9fae0d4..72c4473 100644
 +                        if (pass.rect.isEmpty()) {
 +                            continue;
 +                        }
-+
+ 
+-                if (previousScissor != triangles.scissor) {
+-                    worker->commandList->setScissors(triangles.scissor);
+-                    previousScissor = triangles.scissor;
 +                        worker->commandList->setScissors(pass.rect);
 +                        worker->commandList->setGraphicsPushConstants(0, &pass.cb);
 +                        worker->commandList->drawInstanced(3, 1, 0, 0);
 +                    }
                  }
--                else if (!depthDecal && depthWrite) {
--                    switchToDepthWrite();
 +            }
-+
+ 
+-                if (previousPipeline != triangles.pipeline) {
+-                    worker->commandList->setPipeline(triangles.pipeline);
+-                    previousPipeline = triangles.pipeline;
 +            if (timed) {
 +                worker->commandList->writeTimestamp(carLightQueryPool, 2 + carLightQueryCount * CarLightQueryStride + 1);
 +            }
@@ -2769,23 +2883,34 @@ index 9fae0d4..72c4473 100644
 +                    worker->commandList->setScissors(pass.glowRect);
 +                    worker->commandList->setGraphicsPushConstants(0, &pass.cb);
 +                    worker->commandList->drawInstanced(3, 1, 0, 0);
-                 }
++                }
 +            }
 +
 +            if (timed) {
 +                worker->commandList->writeTimestamp(carLightQueryPool, 2 + carLightQueryCount * CarLightQueryStride + 2);
 +            }
 +
-+            // The scene's copy.
++            // The scene's copy, of the composite's boxes only (ShaderLibrary::carSceneCopy).
 +            RenderTextureBarrier beforeCopy[] = {
 +                RenderTextureBarrier(fbStorage->carLightTexture.get(), RenderTextureLayout::SHADER_READ),
 +                RenderTextureBarrier(fbStorage->carGlowTexture.get(), RenderTextureLayout::SHADER_READ),
-+                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COPY_SOURCE),
-+                RenderTextureBarrier(fbStorage->carSceneTexture.get(), RenderTextureLayout::COPY_DEST)
++                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::SHADER_READ),
++                RenderTextureBarrier(fbStorage->carSceneTexture.get(), RenderTextureLayout::COLOR_WRITE)
 +            };
 +
-+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS | RenderBarrierStage::COPY, beforeCopy, uint32_t(std::size(beforeCopy)));
-+            worker->commandList->copyTexture(fbStorage->carSceneTexture.get(), colorTarget->texture.get());
++            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, beforeCopy, uint32_t(std::size(beforeCopy)));
++            const ShaderRecord &sceneCopyShader = shaderLibrary->carSceneCopy;
++            worker->commandList->setFramebuffer(fbStorage->carSceneFramebuffer.get());
++            worker->commandList->setViewports(targetViewport);
++            worker->commandList->setPipeline(sceneCopyShader.pipeline.get());
++            worker->commandList->setGraphicsPipelineLayout(sceneCopyShader.pipelineLayout.get());
++            worker->commandList->setGraphicsDescriptorSet(fbStorage->carSceneCopySet->get(), 0);
++            worker->commandList->setVertexBuffers(0, nullptr, 0, nullptr);
++            for (const RenderRect &r : compositeRects) {
++                worker->commandList->setScissors(r);
++                worker->commandList->drawInstanced(3, 1, 0, 0);
++            }
++
 +            RenderTextureBarrier afterCopy[] = {
 +                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE),
 +                RenderTextureBarrier(fbStorage->carSceneTexture.get(), RenderTextureLayout::SHADER_READ)
@@ -2807,12 +2932,14 @@ index 9fae0d4..72c4473 100644
 +            const ShaderRecord &compositeShader = shaderLibrary->carLightComposite;
 +            worker->commandList->setFramebuffer(fbStorage->colorOnly.get());
 +            worker->commandList->setViewports(targetViewport);
-+            worker->commandList->setScissors(area);
 +            worker->commandList->setPipeline(compositeShader.pipeline.get());
 +            worker->commandList->setGraphicsPipelineLayout(compositeShader.pipelineLayout.get());
 +            worker->commandList->setGraphicsDescriptorSet(fbStorage->carLightCompositeSet->get(), 0);
 +            worker->commandList->setGraphicsPushConstants(0, &compositeCB);
-+            worker->commandList->drawInstanced(3, 1, 0, 0);
++            for (const RenderRect &r : compositeRects) {
++                worker->commandList->setScissors(r);
++                worker->commandList->drawInstanced(3, 1, 0, 0);
++            }
 +            pendingCarLights.clear();
 +            if (timed) {
 +                worker->commandList->writeTimestamp(carLightQueryPool, 2 + carLightQueryCount * CarLightQueryStride + 4);
@@ -2850,10 +2977,7 @@ index 9fae0d4..72c4473 100644
 +
 +                previousCallType = drawCall.type;
 +            }
- 
--                if (previousScissor != triangles.scissor) {
--                    worker->commandList->setScissors(triangles.scissor);
--                    previousScissor = triangles.scissor;
++
 +            const auto &triangles = drawCall.triangles;
 +            assert(triangles.pipeline != nullptr);
 +
@@ -2870,11 +2994,8 @@ index 9fae0d4..72c4473 100644
 +                    submitCarReflection(worker, framebuffer, fbStorage, reflectionScene);
 +                    reflectionScene.drawn = true;
 +                    worker->commandList->setFramebuffer(depthState ? fbStorage->colorWriteDepthRead.get() : fbStorage->colorDepthWrite.get());
-                 }
- 
--                if (previousPipeline != triangles.pipeline) {
--                    worker->commandList->setPipeline(triangles.pipeline);
--                    previousPipeline = triangles.pipeline;
++                }
++
 +                switchToGraphicsPipeline();
 +                switchToDepthRead();
 +                drawCarReflection(worker, framebuffer, fbStorage, drawCall);
@@ -2945,11 +3066,7 @@ index 9fae0d4..72c4473 100644
 +                previousPipeline = nullptr;
 +            }
 +        };
- 
--                // Simulate dither noise.
--                if (triangles.postBlendDitherNoise) {
--                    if (triangles.postBlendDitherNoiseNegative) {
--                        worker->commandList->setPipeline(postBlendDitherNoiseSubNegativePipeline);
++
 +        // Rush 2 recomp: particles the car lights shine on (gEXSetParticleLight). Drawn where they are, they would sit on
 +        // the scene before the car light composite, which lights each pixel as the surface the depth buffer holds there
 +        // (the road behind a puff of dust: its light, at the dust's color taken for an albedo), so a cloud in a beam
@@ -2973,7 +3090,11 @@ index 9fae0d4..72c4473 100644
 +                out[1] = a[2] * b[0] - a[0] * b[2];
 +                out[2] = a[0] * b[1] - a[1] * b[0];
 +            };
-+
+ 
+-                // Simulate dither noise.
+-                if (triangles.postBlendDitherNoise) {
+-                    if (triangles.postBlendDitherNoiseNegative) {
+-                        worker->commandList->setPipeline(postBlendDitherNoiseSubNegativePipeline);
 +            auto unit = [](float v[3]) {
 +                const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 +                if (length > 1e-12f) {
@@ -3148,7 +3269,7 @@ index 9fae0d4..72c4473 100644
                  break;
              };
              case InstanceDrawCall::Type::FillRect: {
-@@ -638,6 +1275,10 @@ namespace RT64 {
+@@ -638,6 +1351,10 @@ namespace RT64 {
              }
          }
  
@@ -3159,10 +3280,26 @@ index 9fae0d4..72c4473 100644
          // Mark targets for resolve.
          if (fbStorage->colorTarget != nullptr) {
              fbStorage->colorTarget->markForResolve();
-@@ -1316,6 +1957,542 @@ namespace RT64 {
+@@ -1316,37 +2033,801 @@ namespace RT64 {
      }
  #endif
  
+-    void FramebufferRenderer::addFramebuffer(const DrawParams &p) {
+-        assert(p.fbStorage != nullptr);
+-        
+-        // Setup framebuffer pair data and descriptor set.
+-        const FramebufferPair &fbPair = p.curWorkload->fbPairs[p.fbPairIndex];
+-        interop::FramebufferParams fbParams;
+-        fbParams.resolution = { p.targetWidth / p.resolutionScale.x, p.targetHeight / p.resolutionScale.y };
+-        fbParams.resolutionScale = p.resolutionScale;
+-        fbParams.horizontalMisalignment = p.horizontalMisalignment;
+-        framebufferCount++;
+-
+-        while (framebufferCount > framebufferVector.size()) {
+-            framebufferVector.emplace_back();
+-            framebufferVector.back().paramsBuffer = p.worker->device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
+-            framebufferVector.back().descRealFbSet = std::make_unique<FramebufferRendererDescriptorFramebufferSet>(p.worker->device);
+-            framebufferVector.back().descDummyFbSet = std::make_unique<FramebufferRendererDescriptorFramebufferSet>(p.worker->device);
 +    // Rush 2 recomp: car reflections. The cube map's faces are CarReflectionFaceSize pixels square, laid out 3 x 2.
 +    static const uint32_t CarReflectionFaceSize = 256;
 +
@@ -3196,15 +3333,27 @@ index 9fae0d4..72c4473 100644
 +            slot.atlasDrawSet = std::make_unique<CarReflectionDrawDescriptorSet>(shaderLibrary->samplerLibrary, device);
 +            slot.atlasDrawSet->setTexture(slot.atlasDrawSet->gCube, atlasColor->getResolvedTexture(), RenderTextureLayout::SHADER_READ, atlasColor->getResolvedTextureView());
 +            slot.atlasDrawn = false;
-+        }
-+
+         }
+ 
+-        Framebuffer &framebuffer = framebufferVector[framebufferCount - 1];
+-        void *paramBufferBytes = framebuffer.paramsBuffer->map();
+-        memcpy(paramBufferBytes, &fbParams, sizeof(interop::FramebufferParams));
+-        framebuffer.paramsBuffer->unmap();
 +        // The cube map is due when it was last drawn long enough ago (CarReflectionUpdatesPerSecond; 0 is every frame).
 +        // Frames in between, mostly the display's extra frames, reflect the last one drawn.
 +        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 +        const double updatesPerSecond = CarReflectionUpdatesPerSecond;
 +        const bool drawAtlas = !slot.atlasDrawn || (updatesPerSecond <= 0.0) || (std::chrono::duration<double>(now - slot.atlasTime).count() >= (1.0 / updatesPerSecond));
 +        scene.cb.writeFaces = drawAtlas ? 1 : 0;
-+
+ 
+-        RenderTexture *backgroundColorTexture = (p.fbStorage->colorTarget != nullptr) ? p.fbStorage->colorTarget->getResolvedTexture() : dummyColorTarget.get();
+-        RenderTextureView *backgroundColorTextureView = (p.fbStorage->colorTarget != nullptr) ? p.fbStorage->colorTarget->getResolvedTextureView() : dummyColorTargetView.get();
+-        framebuffer.descRealFbSet->setBuffer(framebuffer.descRealFbSet->FbParams, framebuffer.paramsBuffer.get(), sizeof(interop::FramebufferParams));
+-        framebuffer.descRealFbSet->setTexture(framebuffer.descRealFbSet->gBackgroundColor, backgroundColorTexture, RenderTextureLayout::SHADER_READ, backgroundColorTextureView);
+-        framebuffer.descRealFbSet->setTexture(framebuffer.descRealFbSet->gBackgroundDepth, p.fbStorage->depthTarget->texture.get(), RenderTextureLayout::DEPTH_READ, p.fbStorage->depthTarget->textureView.get());
+-        framebuffer.descDummyFbSet->setBuffer(framebuffer.descDummyFbSet->FbParams, framebuffer.paramsBuffer.get(), sizeof(interop::FramebufferParams));
+-        framebuffer.descDummyFbSet->setTexture(framebuffer.descDummyFbSet->gBackgroundColor, backgroundColorTexture, RenderTextureLayout::SHADER_READ, backgroundColorTextureView);
+-        framebuffer.descDummyFbSet->setTexture(framebuffer.descDummyFbSet->gBackgroundDepth, dummyDepthTarget.get(), RenderTextureLayout::DEPTH_READ, dummyDepthTargetView.get());
 +        RenderTarget *atlasDepth = slot.atlasDepthTarget.get();
 +        const uint32_t vertexCount = scene.cb.vertexCount;
 +        const uint32_t PosStride = sizeof(float) * 4;
@@ -3243,6 +3392,12 @@ index 9fae0d4..72c4473 100644
 +            RenderTextureBarrier(atlasDepth->texture.get(), RenderTextureLayout::DEPTH_WRITE)
 +        };
 +
++        // Rush 2 recomp: RUSH2_GPU_LOG times the redraw (WorkloadQueue).
++        const bool timed = (carLightQueryPool != nullptr) && (reflectionQueryCount < ReflectionQueryLimit);
++        if (timed) {
++            commandList->writeTimestamp(carLightQueryPool, ReflectionQueryFirst + reflectionQueryCount * ReflectionQueryStride);
++        }
++
 +        commandList->barriers(RenderBarrierStage::GRAPHICS, targetBarriers, uint32_t(std::size(targetBarriers)));
 +        commandList->setFramebuffer(slot.atlasFramebuffer.get());
 +        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(atlasWidth), float(atlasHeight)));
@@ -3259,6 +3414,8 @@ index 9fae0d4..72c4473 100644
 +        interop::RasterParams rasterParams = {};
 +        rasterParams.screenScale = { 1.0f, 1.0f };
 +        rasterParams.screenOffset = { 0.0f, 0.0f };
++        thread_local std::vector<uint8_t> faceMasks;
++        cubeFaceMasks(scene, faceMasks);
 +        for (uint32_t f = 0; f < 6; f++) {
 +            const RenderVertexBufferView faceViews[3] = {
 +                RenderVertexBufferView(RenderBufferReference(slot.cubePosBuffer.get(), uint64_t(f) * vertexCount * PosStride), vertexCount * PosStride),
@@ -3273,7 +3430,12 @@ index 9fae0d4..72c4473 100644
 +            commandList->setScissors(RenderRect(faceX, faceY, faceX + int32_t(CarReflectionFaceSize), faceY + int32_t(CarReflectionFaceSize)));
 +
 +            const RenderPipeline *previousPipeline = nullptr;
-+            for (uint32_t i : scene.cubeInstances) {
++            for (size_t k = 0; k < scene.cubeInstances.size(); k++) {
++                if ((faceMasks[k] & (1U << f)) == 0) {
++                    continue;
++                }
++
++                const uint32_t i = scene.cubeInstances[k];
 +                const auto &triangles = instanceDrawCallVector[i].triangles;
 +                if (previousPipeline != triangles.pipeline) {
 +                    commandList->setPipeline(triangles.pipeline);
@@ -3292,6 +3454,214 @@ index 9fae0d4..72c4473 100644
 +        }
 +
 +        commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(atlasColor->getResolvedTexture(), RenderTextureLayout::SHADER_READ));
++        if (timed) {
++            commandList->writeTimestamp(carLightQueryPool, ReflectionQueryFirst + reflectionQueryCount * ReflectionQueryStride + 1);
++            reflectionQueryCount++;
++        }
++    }
++
++    // Rush 2 recomp: which of the six cube faces each of the scene's draws can show (bit f for face f), from its bounds
++    // in the cube's space: a draw whose box lies wholly outside one of a face's planes (its four sides, |right . p| <=
++    // forward . p, and its near plane, forward . p >= near) has no point the face rasterizes, so leaving it out changes
++    // no pixel. The box holds every vertex as the GPU places it on any frame of the workload: RSPProcessCS.hlsl draws
++    // (pos - vel x (1 - weight)) through the interpolated world transform, a straight line between pos and pos - vel,
++    // so both ends are in. A draw with a vertex whose screen position the game overrides (G_MWO_POINT_XYSCREEN) or out
++    // of range keeps every face, and the box grows by a margin for the GPU's own rounding (it puts the vertices back
++    // in the cube's space from the screen position). RUSH2_CUBE_CULL=0 draws every draw on every face.
++    void FramebufferRenderer::cubeFaceMasks(const CarReflectionScene &scene, std::vector<uint8_t> &masks) {
++        static const bool cullEnabled = []() {
++            const char *v = getenv("RUSH2_CUBE_CULL");
++            return (v == nullptr) || (strcmp(v, "0") != 0);
++        }();
++
++        const uint8_t AllFaces = 0x3F;
++        masks.assign(scene.cubeInstances.size(), AllFaces);
++        if (!cullEnabled || (scene.drawData == nullptr) || (scene.cubeCalls.size() != scene.cubeInstances.size())) {
++            return;
++        }
++
++        const DrawData &drawData = *scene.drawData;
++        const uint32_t vertexCount = drawData.vertexCount();
++        const bool lerpedWorld = (drawData.lerpWorldTransforms.size() == drawData.worldTransforms.size());
++        const interop::float4x4 *worldMatrices = lerpedWorld ? drawData.lerpWorldTransforms.data() : drawData.worldTransforms.data();
++        const size_t worldMatrixCount = drawData.worldTransforms.size();
++        const bool hasVelocity = (drawData.velFloats.size() >= size_t(vertexCount) * 3);
++        if ((vertexCount == 0) || (drawData.posFloats.size() < size_t(vertexCount) * 3) || (drawData.worldIndices.size() < vertexCount)) {
++            return;
++        }
++
++        // Each vertex's box (both ends of its interpolation) in the cube's space, worked out once: min x y z, max x y z.
++        // A box with min over max is a vertex that keeps its draw on every face.
++        thread_local std::vector<float> vertexBoxes;
++        thread_local std::vector<uint8_t> vertexDone;
++        vertexBoxes.resize(size_t(vertexCount) * 6);
++        vertexDone.assign(vertexCount, 0);
++        for (size_t m = 0; (m + 1) < drawData.modifyPosUints.size(); m += 2) {
++            const uint32_t modified = drawData.modifyPosUints[m];
++            const uint32_t v = modified >> 1;
++            if (((modified & 0x1) == 0) && (v < vertexCount)) {
++                float *box = &vertexBoxes[size_t(v) * 6];
++                box[0] = box[1] = box[2] = FLT_MAX;
++                box[3] = box[4] = box[5] = -FLT_MAX;
++                vertexDone[v] = 1;
++            }
++        }
++
++        auto vertexBox = [&](uint32_t v) -> const float * {
++            float *box = &vertexBoxes[size_t(v) * 6];
++            if (vertexDone[v] != 0) {
++                return box;
++            }
++
++            vertexDone[v] = 1;
++            const uint32_t worldIndex = drawData.worldIndices[v];
++            if (worldIndex >= worldMatrixCount) {
++                box[0] = box[1] = box[2] = FLT_MAX;
++                box[3] = box[4] = box[5] = -FLT_MAX;
++                return box;
++            }
++
++            const hlslpp::float4x4 world(worldMatrices[worldIndex]);
++            const float *pos = &drawData.posFloats[size_t(v) * 3];
++            const float *vel = hasVelocity ? &drawData.velFloats[size_t(v) * 3] : nullptr;
++            for (uint32_t e = 0; e < 2; e++) {
++                const float d = (e == 0) ? 0.0f : 1.0f;
++                const hlslpp::float4 modelPos(pos[0] - (vel ? vel[0] * d : 0.0f), pos[1] - (vel ? vel[1] * d : 0.0f), pos[2] - (vel ? vel[2] * d : 0.0f), 1.0f);
++                const hlslpp::float4 worldPos = hlslpp::mul(modelPos, world);
++                for (uint32_t a = 0; a < 3; a++) {
++                    const float c = float(worldPos[a]) - scene.cubeCenter[a];
++                    box[a] = (e == 0) ? c : std::min(box[a], c);
++                    box[3 + a] = (e == 0) ? c : std::max(box[3 + a], c);
++                }
++            }
++
++            return box;
++        };
++
++        const float *nearDistances = &scene.cb.nearDistances.x;
++        for (size_t k = 0; k < scene.cubeCalls.size(); k++) {
++            const GameCall *call = scene.cubeCalls[k];
++            const uint32_t indexStart = call->meshDesc.faceIndicesStart;
++            const uint32_t indexEnd = indexStart + call->callDesc.triangleCount * 3;
++            if (indexEnd > drawData.faceIndices.size()) {
++                continue;
++            }
++
++            float drawBox[6] = { FLT_MAX, FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX };
++            bool allFaces = false;
++            for (uint32_t index = indexStart; (index < indexEnd) && !allFaces; index++) {
++                const uint32_t v = drawData.faceIndices[index];
++                if (v >= vertexCount) {
++                    allFaces = true;
++                    break;
++                }
++
++                const float *box = vertexBox(v);
++                if (box[0] > box[3]) {
++                    allFaces = true;
++                    break;
++                }
++
++                for (uint32_t a = 0; a < 3; a++) {
++                    drawBox[a] = std::min(drawBox[a], box[a]);
++                    drawBox[3 + a] = std::max(drawBox[3 + a], box[3 + a]);
++                }
++            }
++
++            if (allFaces || (drawBox[0] > drawBox[3])) {
++                continue;
++            }
++
++            // The GPU's rounding: a thousandth of the box's size and of its distance from the center, and a little more.
++            float extent = 0.0f;
++            for (uint32_t a = 0; a < 3; a++) {
++                extent = std::max(extent, std::max(std::abs(drawBox[a]), std::abs(drawBox[3 + a])));
++                extent = std::max(extent, drawBox[3 + a] - drawBox[a]);
++            }
++
++            const float margin = extent * 1e-3f + 1.0f;
++            for (uint32_t a = 0; a < 3; a++) {
++                drawBox[a] -= margin;
++                drawBox[3 + a] += margin;
++            }
++
++            // Largest n . p over the box's corners.
++            auto maxDot = [&](const float n[3]) {
++                float sum = 0.0f;
++                for (uint32_t a = 0; a < 3; a++) {
++                    sum += (n[a] > 0.0f) ? n[a] * drawBox[3 + a] : n[a] * drawBox[a];
++                }
++
++                return sum;
++            };
++
++            uint8_t mask = 0;
++            for (uint32_t f = 0; f < 6; f++) {
++                // CarReflection.hlsli carReflectionFace: forward along axis f / 2, negative on odd faces; up along y, or
++                // along z for the y faces; right their cross (its sign doesn't change the planes, which come in pairs).
++                const float sign = ((f & 1) != 0) ? -1.0f : 1.0f;
++                const uint32_t axis = f / 2;
++                float forward[3] = { 0.0f, 0.0f, 0.0f };
++                float up[3] = { 0.0f, 0.0f, 0.0f };
++                forward[axis] = sign;
++                if (axis == 1) {
++                    up[2] = sign;
++                }
++                else {
++                    up[1] = 1.0f;
++                }
++
++                const float right[3] = {
++                    forward[1] * up[2] - forward[2] * up[1],
++                    forward[2] * up[0] - forward[0] * up[2],
++                    forward[0] * up[1] - forward[1] * up[0]
++                };
++
++                bool outside = (maxDot(forward) < nearDistances[axis]);
++                for (uint32_t side = 0; (side < 4) && !outside; side++) {
++                    const float *edge = (side < 2) ? right : up;
++                    const float edgeSign = ((side & 1) != 0) ? -1.0f : 1.0f;
++                    const float n[3] = { forward[0] - edge[0] * edgeSign, forward[1] - edge[1] * edgeSign, forward[2] - edge[2] * edgeSign };
++                    outside = (maxDot(n) < 0.0f);
++                }
++
++                if (!outside) {
++                    mask |= uint8_t(1U << f);
++                }
++            }
++
++            masks[k] = mask;
++        }
++
++        // RUSH2_GPU_LOG: the share of the draws' faces skipped, every 120 redraws. RUSH2_CUBE_CULL=invert (a check, not
++        // a setting) draws only what would be skipped instead: cube maps holding nothing but their clear color then
++        // show no skipped draw reached a face.
++        static const bool cullLog = (getenv("RUSH2_GPU_LOG") != nullptr);
++        static const bool cullInvert = []() {
++            const char *v = getenv("RUSH2_CUBE_CULL");
++            return (v != nullptr) && (strcmp(v, "invert") == 0);
++        }();
++
++        if (cullLog) {
++            static uint64_t facesDrawn = 0, facesTotal = 0;
++            static uint32_t redraws = 0;
++            for (uint8_t mask : masks) {
++                facesDrawn += std::bitset<6>(mask).count();
++            }
++
++            facesTotal += masks.size() * 6;
++            if (++redraws == 120) {
++                fprintf(stderr, "[cube] %.1f%% of draw faces skipped (%.0f draws a redraw)\n", facesTotal ? 100.0 * double(facesTotal - facesDrawn) / double(facesTotal) : 0.0, double(facesTotal) / 6.0 / redraws);
++                facesDrawn = facesTotal = 0;
++                redraws = 0;
++            }
++        }
++
++        if (cullInvert) {
++            for (uint8_t &mask : masks) {
++                mask = uint8_t(~mask) & AllFaces;
++            }
++        }
 +    }
 +
 +    // Draws a marked draw's triangles reflecting its scene's cube map (CarReflectionVS.hlsl, CarReflectionPS.hlsl).
@@ -3347,7 +3717,7 @@ index 9fae0d4..72c4473 100644
 +    // view (its sky or fog color, for what the draws leave empty). Each marked car's vertices get smooth normals here:
 +    // the paint layers have none of their own (their vertex colors are white), and a car's panels are separate draws, so
 +    // the normals are worked out over all of a car's marked triangles at once or every panel edge would show as a crease.
-+    void FramebufferRenderer::addCarReflectionScenes(const DrawParams &p, const FramebufferPair &fbPair, interop::float2 resolution, const std::vector<std::vector<uint32_t>> &cubeInstances, const std::vector<std::vector<uint32_t>> &markedInstances, const std::vector<std::vector<const GameCall *>> &markedCalls, const std::vector<RenderColor> &clearColors) {
++    void FramebufferRenderer::addCarReflectionScenes(const DrawParams &p, const FramebufferPair &fbPair, interop::float2 resolution, const std::vector<std::vector<uint32_t>> &cubeInstances, const std::vector<std::vector<const GameCall *>> &cubeCalls, const std::vector<std::vector<uint32_t>> &markedInstances, const std::vector<std::vector<const GameCall *>> &markedCalls, const std::vector<RenderColor> &clearColors) {
 +        if ((p.fbStorage->colorTarget == nullptr) || (p.fbStorage->depthTarget == nullptr)) {
 +            return;
 +        }
@@ -3426,6 +3796,7 @@ index 9fae0d4..72c4473 100644
 +
 +            // The view's draws, from every projection drawn with the same view.
 +            std::vector<uint32_t> viewCubeInstances;
++            std::vector<const GameCall *> viewCubeCalls;
 +            std::vector<uint32_t> viewMarkedInstances;
 +            std::vector<const GameCall *> viewMarkedCalls;
 +            for (uint32_t pr2 = pr; pr2 < fbPair.projectionCount; pr2++) {
@@ -3436,6 +3807,7 @@ index 9fae0d4..72c4473 100644
 +
 +                projectionDone[pr2] = true;
 +                viewCubeInstances.insert(viewCubeInstances.end(), cubeInstances[pr2].begin(), cubeInstances[pr2].end());
++                viewCubeCalls.insert(viewCubeCalls.end(), cubeCalls[pr2].begin(), cubeCalls[pr2].end());
 +                viewMarkedInstances.insert(viewMarkedInstances.end(), markedInstances[pr2].begin(), markedInstances[pr2].end());
 +                viewMarkedCalls.insert(viewMarkedCalls.end(), markedCalls[pr2].begin(), markedCalls[pr2].end());
 +            }
@@ -3555,6 +3927,11 @@ index 9fae0d4..72c4473 100644
 +            cb.resolution = resolution;
 +            scene.cameraPosition = { camera[0] - center[0], camera[1] - center[1], camera[2] - center[2] };
 +            scene.cubeInstances = std::move(viewCubeInstances);
++            scene.cubeCalls = std::move(viewCubeCalls);
++            scene.drawData = &drawData;
++            for (uint32_t m = 0; m < 3; m++) {
++                scene.cubeCenter[m] = center[m];
++            }
 +            scene.screenPosBuffer = p.curWorkload->outputBuffers.screenPosBuffer.buffer.get();
 +            scene.slotIndex = uint32_t(carReflectionScenes.size());
 +
@@ -3699,10 +4076,41 @@ index 9fae0d4..72c4473 100644
 +        }
 +    }
 +
-     void FramebufferRenderer::addFramebuffer(const DrawParams &p) {
-         assert(p.fbStorage != nullptr);
-         
-@@ -1450,8 +2627,18 @@ namespace RT64 {
++    void FramebufferRenderer::addFramebuffer(const DrawParams &p) {
++        assert(p.fbStorage != nullptr);
++        
++        // Setup framebuffer pair data and descriptor set.
++        const FramebufferPair &fbPair = p.curWorkload->fbPairs[p.fbPairIndex];
++        interop::FramebufferParams fbParams;
++        fbParams.resolution = { p.targetWidth / p.resolutionScale.x, p.targetHeight / p.resolutionScale.y };
++        fbParams.resolutionScale = p.resolutionScale;
++        fbParams.horizontalMisalignment = p.horizontalMisalignment;
++        framebufferCount++;
++
++        while (framebufferCount > framebufferVector.size()) {
++            framebufferVector.emplace_back();
++            framebufferVector.back().paramsBuffer = p.worker->device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
++            framebufferVector.back().descRealFbSet = std::make_unique<FramebufferRendererDescriptorFramebufferSet>(p.worker->device);
++            framebufferVector.back().descDummyFbSet = std::make_unique<FramebufferRendererDescriptorFramebufferSet>(p.worker->device);
++        }
++
++        Framebuffer &framebuffer = framebufferVector[framebufferCount - 1];
++        void *paramBufferBytes = framebuffer.paramsBuffer->map();
++        memcpy(paramBufferBytes, &fbParams, sizeof(interop::FramebufferParams));
++        framebuffer.paramsBuffer->unmap();
++
++        RenderTexture *backgroundColorTexture = (p.fbStorage->colorTarget != nullptr) ? p.fbStorage->colorTarget->getResolvedTexture() : dummyColorTarget.get();
++        RenderTextureView *backgroundColorTextureView = (p.fbStorage->colorTarget != nullptr) ? p.fbStorage->colorTarget->getResolvedTextureView() : dummyColorTargetView.get();
++        framebuffer.descRealFbSet->setBuffer(framebuffer.descRealFbSet->FbParams, framebuffer.paramsBuffer.get(), sizeof(interop::FramebufferParams));
++        framebuffer.descRealFbSet->setTexture(framebuffer.descRealFbSet->gBackgroundColor, backgroundColorTexture, RenderTextureLayout::SHADER_READ, backgroundColorTextureView);
++        framebuffer.descRealFbSet->setTexture(framebuffer.descRealFbSet->gBackgroundDepth, p.fbStorage->depthTarget->texture.get(), RenderTextureLayout::DEPTH_READ, p.fbStorage->depthTarget->textureView.get());
++        framebuffer.descDummyFbSet->setBuffer(framebuffer.descDummyFbSet->FbParams, framebuffer.paramsBuffer.get(), sizeof(interop::FramebufferParams));
++        framebuffer.descDummyFbSet->setTexture(framebuffer.descDummyFbSet->gBackgroundColor, backgroundColorTexture, RenderTextureLayout::SHADER_READ, backgroundColorTextureView);
++        framebuffer.descDummyFbSet->setTexture(framebuffer.descDummyFbSet->gBackgroundDepth, dummyDepthTarget.get(), RenderTextureLayout::DEPTH_READ, dummyDepthTargetView.get());
+ 
+         // Store ubershader and other effect pipelines.
+         const RasterShaderUber *rasterShaderUber = p.rasterShaderCache->getGPUShaderUber();
+@@ -1450,8 +2931,19 @@ namespace RT64 {
          uint32_t vertexTestZFaceIndicesStart = 0;
          int32_t vertexTestZCallIndex = -1;
          RenderViewport viewportClip;
@@ -3710,6 +4118,7 @@ index 9fae0d4..72c4473 100644
 +        // Rush 2 recomp: car reflections. Each projection's perspective draws that a cube map can redraw, and its draws
 +        // marked as car paint (addCarReflectionScenes).
 +        std::vector<std::vector<uint32_t>> reflectionCubeInstances(fbPair.projectionCount);
++        std::vector<std::vector<const GameCall *>> reflectionCubeCalls(fbPair.projectionCount);
 +        std::vector<std::vector<uint32_t>> reflectionMarkedInstances(fbPair.projectionCount);
 +        std::vector<std::vector<const GameCall *>> reflectionMarkedCalls(fbPair.projectionCount);
 +        std::vector<RenderColor> reflectionClearColors(fbPair.projectionCount, RenderColor(0.5f, 0.5f, 0.5f, 1.0f));
@@ -3721,7 +4130,7 @@ index 9fae0d4..72c4473 100644
              if (proj.scissorRect.isNull()) {
                  continue;
              }
-@@ -1506,6 +2693,453 @@ namespace RT64 {
+@@ -1506,6 +2998,453 @@ namespace RT64 {
                  viewportClip = convertViewportRect(viewport.rect(viewportClipRatios), p.resolutionScale, p.fbWidth, projInvRatioScale, extOriginPercentage, 0.0f, viewportOrigin, viewportOrigin);
              }
  
@@ -4175,7 +4584,7 @@ index 9fae0d4..72c4473 100644
              for (uint32_t d = 0; (d < proj.gameCallCount) && (globalCallIndex < p.maxGameCall); d++) {
                  const GameCall &call = proj.gameCalls[d];
                  renderIndices.instanceIndex = call.callDesc.callIndex;
-@@ -1623,6 +3257,21 @@ namespace RT64 {
+@@ -1623,6 +3562,21 @@ namespace RT64 {
                          triangles.vertexTestZ = (vertexTestZCallIndex >= 0);
                          triangles.postBlendDitherNoise = false;
  
@@ -4197,7 +4606,7 @@ index 9fae0d4..72c4473 100644
                          float invRatioScale = 1.0f / aspectRatioScale;
                          float horizontalMisalignment = 0.0f;
                          switch (proj.type) {
-@@ -1747,6 +3396,63 @@ namespace RT64 {
+@@ -1747,6 +3701,64 @@ namespace RT64 {
  #           endif
                  {
                      rasterScene.instanceIndices.push_back(instanceIndex);
@@ -4216,6 +4625,7 @@ index 9fae0d4..72c4473 100644
 +                        }
 +                        else {
 +                            reflectionCubeInstances[pr].push_back(instanceIndex);
++                            reflectionCubeCalls[pr].push_back(&call);
 +                        }
 +
 +                        // Rush 2 recomp: a view marked for sky fog. Its pass runs right after its last sky draw
@@ -4261,17 +4671,17 @@ index 9fae0d4..72c4473 100644
                  }
  
                  instanceDrawCallVector.push_back(instanceDrawCall);
-@@ -1754,6 +3460,8 @@ namespace RT64 {
+@@ -1754,6 +3766,8 @@ namespace RT64 {
              }
          }
  
-+        addCarReflectionScenes(p, fbPair, fbParams.resolution, reflectionCubeInstances, reflectionMarkedInstances, reflectionMarkedCalls, reflectionClearColors);
++        addCarReflectionScenes(p, fbPair, fbParams.resolution, reflectionCubeInstances, reflectionCubeCalls, reflectionMarkedInstances, reflectionMarkedCalls, reflectionClearColors);
 +
  #   if RT_ENABLED
          checkRtScene(rtScene);
  #   endif
 diff --git a/src/render/rt64_framebuffer_renderer.h b/src/render/rt64_framebuffer_renderer.h
-index 3add9c3..0afcdec 100644
+index 3add9c3..1371af6 100644
 --- a/src/render/rt64_framebuffer_renderer.h
 +++ b/src/render/rt64_framebuffer_renderer.h
 @@ -5,12 +5,18 @@
@@ -4293,7 +4703,7 @@ index 3add9c3..0afcdec 100644
  #include "shared/rt64_frame_params.h"
  #include "shared/rt64_gpu_tile.h"
  #include "shared/rt64_render_indices.h"
-@@ -58,6 +64,93 @@ namespace RT64 {
+@@ -58,6 +64,104 @@ namespace RT64 {
          uint32_t indexCount;
      };
  
@@ -4304,6 +4714,12 @@ index 3add9c3..0afcdec 100644
 +        interop::float3 cameraPosition;
 +        // The view's draws that the cube map redraws, in order.
 +        std::vector<uint32_t> cubeInstances;
++        // Their game calls, the cube's center in world space and the frame's draw data, from which each draw's bounds in
++        // the cube's space are worked out when the cube map is redrawn, so a face skips the draws it can't show
++        // (FramebufferRenderer::cubeFaceMasks).
++        std::vector<const GameCall *> cubeCalls;
++        float cubeCenter[3] = {};
++        const DrawData *drawData = nullptr;
 +        // The bounds of each marked car, in the cube's space (min, then max).
 +        std::vector<std::pair<interop::float3, interop::float3>> carBoxes;
 +        const RenderBuffer *screenPosBuffer = nullptr;
@@ -4374,6 +4790,11 @@ index 3add9c3..0afcdec 100644
 +    static const uint32_t OcclusionQueryLimit = 16;
 +    static const uint32_t OcclusionQueryStride = 3;
 +    static const uint32_t OcclusionQueryFirst = 2 + CarLightQueryLimit * CarLightQueryStride;
++    // Rush 2 recomp: and the car reflection cube map redraws (FramebufferRenderer::submitCarReflection): start and end.
++    static const uint32_t ReflectionQueryLimit = 8;
++    static const uint32_t ReflectionQueryStride = 2;
++    static const uint32_t ReflectionQueryFirst = OcclusionQueryFirst + OcclusionQueryLimit * OcclusionQueryStride;
++    static const uint32_t GPULogQueryCount = ReflectionQueryFirst + ReflectionQueryLimit * ReflectionQueryStride;
 +
 +    struct CarLightGroup {
 +        uint32_t first = 0;
@@ -4387,7 +4808,7 @@ index 3add9c3..0afcdec 100644
      struct FramebufferRenderer {
          std::vector<uint32_t> textureCacheVersions;
          std::vector<Texture *> textureCacheTextures;
-@@ -67,6 +160,16 @@ namespace RT64 {
+@@ -67,6 +171,17 @@ namespace RT64 {
          uint32_t textureCacheGlobalVersion = 0;
          bool textureCacheReplacementMapEnabled = false;
          std::vector<InstanceDrawCall> instanceDrawCallVector;
@@ -4401,10 +4822,11 @@ index 3add9c3..0afcdec 100644
 +        RenderQueryPool *carLightQueryPool = nullptr;
 +        uint32_t carLightQueryCount = 0;
 +        uint32_t occlusionQueryCount = 0;
++        uint32_t reflectionQueryCount = 0;
          std::vector<RenderPipelineProgram> hitGroupVector;
          std::vector<interop::RenderIndices> renderIndicesVector;
          std::vector<DynamicTextureView> dynamicTextureViewVector;
-@@ -89,6 +192,12 @@ namespace RT64 {
+@@ -89,6 +204,12 @@ namespace RT64 {
          RenderPipeline *postBlendDitherNoiseSubNegativePipeline = nullptr;
          std::unique_ptr<FramebufferRendererDescriptorCommonSet> descCommonSet;
          std::unique_ptr<FramebufferRendererDescriptorTextureSet> descTextureSet;
@@ -4417,13 +4839,14 @@ index 3add9c3..0afcdec 100644
          std::unique_ptr<RenderTexture> dummyColorTarget;
          std::unique_ptr<RenderTexture> dummyDepthTarget;
          std::unique_ptr<RenderTextureView> dummyColorTargetView;
-@@ -165,6 +274,9 @@ namespace RT64 {
+@@ -165,6 +286,10 @@ namespace RT64 {
          void submitRSPSmoothNormalCompute(RenderWorker *worker, const OutputBuffers *outputBuffers);
          bool submitDepthAccess(RenderWorker *worker, RenderFramebufferStorage *fbStorage, bool readOnly, bool &depthState);
          void submitRasterScene(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const RasterScene &rasterScene, bool &depthState);
 +        void submitCarReflection(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, CarReflectionScene &scene);
++        void cubeFaceMasks(const CarReflectionScene &scene, std::vector<uint8_t> &masks);
 +        void drawCarReflection(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const InstanceDrawCall &drawCall);
-+        void addCarReflectionScenes(const DrawParams &p, const FramebufferPair &fbPair, interop::float2 resolution, const std::vector<std::vector<uint32_t>> &cubeInstances, const std::vector<std::vector<uint32_t>> &markedInstances, const std::vector<std::vector<const GameCall *>> &markedCalls, const std::vector<RenderColor> &clearColors);
++        void addCarReflectionScenes(const DrawParams &p, const FramebufferPair &fbPair, interop::float2 resolution, const std::vector<std::vector<uint32_t>> &cubeInstances, const std::vector<std::vector<const GameCall *>> &cubeCalls, const std::vector<std::vector<uint32_t>> &markedInstances, const std::vector<std::vector<const GameCall *>> &markedCalls, const std::vector<RenderColor> &clearColors);
          void addFramebuffer(const DrawParams &p);
          void endFramebuffers(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool rtEnabled);
          void recordSetup(RenderWorker *worker, std::vector<BufferUploader *> bufferUploaders, RSPProcessor *rspProcessor, VertexProcessor *vertexProcessor, const OutputBuffers *outputBuffers, bool rtEnabled);
@@ -5296,7 +5719,7 @@ index 494d99e..49702b6 100644
              }
              else {
 diff --git a/src/render/rt64_render_target_manager.h b/src/render/rt64_render_target_manager.h
-index 7368711..b9bc226 100644
+index 7368711..7c6e836 100644
 --- a/src/render/rt64_render_target_manager.h
 +++ b/src/render/rt64_render_target_manager.h
 @@ -9,6 +9,7 @@
@@ -5307,7 +5730,7 @@ index 7368711..b9bc226 100644
  #include "rt64_render_target.h"
  
  namespace RT64 {
-@@ -56,6 +57,31 @@ namespace RT64 {
+@@ -56,6 +57,33 @@ namespace RT64 {
          uint64_t colorTargetRevision = 0;
          uint64_t depthTargetRevision = 0;
  
@@ -5332,6 +5755,8 @@ index 7368711..b9bc226 100644
 +        const RenderTexture *carLightDepthTexture = nullptr;
 +        std::unique_ptr<RenderTexture> carSceneTexture;
 +        std::unique_ptr<CarLightCompositeDescriptorSet> carLightCompositeSet;
++        std::unique_ptr<RenderFramebuffer> carSceneFramebuffer;
++        std::unique_ptr<CarLightCompositeDescriptorSet> carSceneCopySet;
 +        const RenderTexture *carLightColorTexture = nullptr;
 +        uint32_t carLightWidth = 0;
 +        uint32_t carLightHeight = 0;
@@ -5412,7 +5837,7 @@ index 0000000..864c75a
 +    };
 +};
 diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
-index d1c5273..c594fa8 100644
+index d1c5273..68106cf 100644
 --- a/src/render/rt64_shader_library.cpp
 +++ b/src/render/rt64_shader_library.cpp
 @@ -5,6 +5,9 @@
@@ -5425,7 +5850,7 @@ index d1c5273..c594fa8 100644
  #include "shared/rt64_render_target_copy.h"
  #include "shared/rt64_rsp_vertex_test_z.h"
  
-@@ -49,6 +52,21 @@
+@@ -49,6 +52,23 @@
  #include "shaders/FullScreenVS.hlsl.spirv.h"
  #include "shaders/Im3DVS.hlsl.spirv.h"
  #include "shaders/ComposePS.hlsl.spirv.h"
@@ -5444,10 +5869,12 @@ index d1c5273..c594fa8 100644
 +#include "shaders/CarGlowPSMS.hlsl.spirv.h"
 +#include "shaders/CarLightCompositePS.hlsl.spirv.h"
 +#include "shaders/CarLightCompositePSMS.hlsl.spirv.h"
++#include "shaders/CarSceneCopyPS.hlsl.spirv.h"
++#include "shaders/CarSceneCopyPSMS.hlsl.spirv.h"
  #include "shaders/DebugPS.hlsl.spirv.h"
  #include "shaders/Im3DPS.hlsl.spirv.h"
  #include "shaders/PostProcessPS.hlsl.spirv.h"
-@@ -95,6 +113,21 @@
+@@ -95,6 +115,23 @@
  #   include "shaders/FullScreenVS.hlsl.dxil.h"
  #   include "shaders/Im3DVS.hlsl.dxil.h"
  #   include "shaders/ComposePS.hlsl.dxil.h"
@@ -5466,10 +5893,12 @@ index d1c5273..c594fa8 100644
 +#   include "shaders/CarGlowPSMS.hlsl.dxil.h"
 +#   include "shaders/CarLightCompositePS.hlsl.dxil.h"
 +#   include "shaders/CarLightCompositePSMS.hlsl.dxil.h"
++#   include "shaders/CarSceneCopyPS.hlsl.dxil.h"
++#   include "shaders/CarSceneCopyPSMS.hlsl.dxil.h"
  #   include "shaders/DebugPS.hlsl.dxil.h"
  #   include "shaders/Im3DPS.hlsl.dxil.h"
  #   include "shaders/PostProcessPS.hlsl.dxil.h"
-@@ -140,6 +173,21 @@
+@@ -140,6 +177,23 @@
  #   include "shaders/FullScreenVS.hlsl.metal.h"
  #   include "shaders/Im3DVS.hlsl.metal.h"
  #   include "shaders/ComposePS.hlsl.metal.h"
@@ -5488,10 +5917,12 @@ index d1c5273..c594fa8 100644
 +#   include "shaders/CarGlowPSMS.hlsl.metal.h"
 +#   include "shaders/CarLightCompositePS.hlsl.metal.h"
 +#   include "shaders/CarLightCompositePSMS.hlsl.metal.h"
++#   include "shaders/CarSceneCopyPS.hlsl.metal.h"
++#   include "shaders/CarSceneCopyPSMS.hlsl.metal.h"
  #   include "shaders/DebugPS.hlsl.metal.h"
  #   include "shaders/Im3DPS.hlsl.metal.h"
  #   include "shaders/PostProcessPS.hlsl.metal.h"
-@@ -148,6 +196,7 @@
+@@ -148,6 +202,7 @@
  #include "shared/rt64_fb_common.h"
  #include "shared/rt64_fb_reinterpret.h"
  #include "shared/rt64_texture_copy.h"
@@ -5499,7 +5930,7 @@ index d1c5273..c594fa8 100644
  #include "shared/rt64_video_interface.h"
  
  #include "rt64_descriptor_sets.h"
-@@ -535,6 +584,20 @@ namespace RT64 {
+@@ -535,6 +590,20 @@ namespace RT64 {
              rspSmoothNormal.pipeline = device->createComputePipeline(pipelineDesc);
          }
  
@@ -5520,7 +5951,7 @@ index d1c5273..c594fa8 100644
          // RSP World.
          {
              RSPWorldDescriptorSet descriptorSet;
-@@ -573,7 +636,7 @@ namespace RT64 {
+@@ -573,7 +642,7 @@ namespace RT64 {
          {
              TextureDecodeDescriptorSet descriptorSet;
              layoutBuilder.begin();
@@ -5529,7 +5960,7 @@ index d1c5273..c594fa8 100644
              layoutBuilder.addDescriptorSet(descriptorSet);
              layoutBuilder.end();
              textureDecode.pipelineLayout = layoutBuilder.create(device);
-@@ -851,7 +914,231 @@ namespace RT64 {
+@@ -851,7 +920,243 @@ namespace RT64 {
              pipelineDesc.multisampling = multisampling;
              postProcess.pipeline = device->createGraphicsPipeline(pipelineDesc);
          }
@@ -5703,6 +6134,18 @@ index d1c5273..c594fa8 100644
 +            pipelineDesc.pipelineLayout = carLightComposite.pipelineLayout.get();
 +            pipelineDesc.pixelShader = compositeShader.get();
 +            carLightComposite.pipeline = device->createGraphicsPipeline(pipelineDesc);
++
++            // The scene's copy the composite reads, of the pixels it runs over only (CarLightCompositePS.hlsl with
++            // SCENE_COPY, every channel, per sample with multisampling): a region copy of a multisampled texture isn't
++            // allowed on D3D12, and a whole one costs more than the lamps' boxes.
++            carSceneCopy.pipelineLayout = layoutBuilder.create(device);
++            std::unique_ptr<RenderShader> copyShader = compositeMS ?
++                device->createShader(CREATE_SHADER_INPUTS(CarSceneCopyPSMSBlobDXIL, CarSceneCopyPSMSBlobSPIRV, CarSceneCopyPSMSBlobMSL, "PSMain", shaderFormat)) :
++                device->createShader(CREATE_SHADER_INPUTS(CarSceneCopyPSBlobDXIL, CarSceneCopyPSBlobSPIRV, CarSceneCopyPSBlobMSL, "PSMain", shaderFormat));
++            pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
++            pipelineDesc.pipelineLayout = carSceneCopy.pipelineLayout.get();
++            pipelineDesc.pixelShader = copyShader.get();
++            carSceneCopy.pipeline = device->createGraphicsPipeline(pipelineDesc);
 +        }
 +
 +        // Rush 2 recomp: car reflections. Draws a marked draw's triangles over the paint they are a layer of, blended by
@@ -5763,10 +6206,10 @@ index d1c5273..c594fa8 100644
          {
              FramebufferRendererDescriptorCommonSet descriptorCommonSet(samplerLibrary, deviceCapabilities.raytracing);
 diff --git a/src/render/rt64_shader_library.h b/src/render/rt64_shader_library.h
-index 641f3ec..093222b 100644
+index 641f3ec..adff9e6 100644
 --- a/src/render/rt64_shader_library.h
 +++ b/src/render/rt64_shader_library.h
-@@ -18,7 +18,20 @@ namespace RT64 {
+@@ -18,7 +18,21 @@ namespace RT64 {
          bool usesHardwareResolve = false;
  
          // All shaders.
@@ -5784,6 +6227,7 @@ index 641f3ec..093222b 100644
 +        ShaderRecord carGlow;
 +        ShaderRecord carGlowMS;
 +        ShaderRecord carLightComposite;
++        ShaderRecord carSceneCopy;
          ShaderRecord boxFilter;
          ShaderRecord compose;
          ShaderRecord debug;
@@ -7624,10 +8068,10 @@ index 0000000..d19c262
 +}
 diff --git a/src/shaders/CarLightCompositePS.hlsl b/src/shaders/CarLightCompositePS.hlsl
 new file mode 100644
-index 0000000..da3000b
+index 0000000..bf1d68f
 --- /dev/null
 +++ b/src/shaders/CarLightCompositePS.hlsl
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,176 @@
 +//
 +// RT64
 +//
@@ -7643,6 +8087,8 @@ index 0000000..da3000b
 +// Then a shoulder over the brightest channel scales all three alike, so a red light on a gray road rolls off toward a
 +// brighter red instead of clipping to pink. Run per sample with multisampling, from a copy of the scene made just
 +// before; pixels no lamp reached are left as they are.
++// With SCENE_COPY it is that copy instead: the scene's color as it is, drawn over the composite's boxes into the copy
++// (FramebufferRenderer::submitCarLights).
 +
 +#include "shared/rt64_car_light.h"
 +
@@ -7683,6 +8129,13 @@ index 0000000..da3000b
 +    const int2 pixel = int2(pos.xy);
 +#ifndef MULTISAMPLING
 +    const uint sampleIndex = 0;
++#endif
++#ifdef SCENE_COPY
++#   ifdef MULTISAMPLING
++    return gScene.Load(pixel, sampleIndex);
++#   else
++    return gScene.Load(int3(pixel, 0));
++#   endif
 +#endif
 +    const float3 glow = gGlow.Load(int3(pixel, 0)).rgb;
 +

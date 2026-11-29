@@ -40,11 +40,14 @@ done
 # The desktop session's display (Desktop Mode).
 P=$(pgrep -u "$(id -u)" plasmashell | head -1)
 XA=$(tr '\0' '\n' < /proc/$P/environ | grep '^XAUTHORITY=' | cut -d= -f2)
+# The screen stays on for the run (kde-inhibit): a dimmed or blanked screen makes the desktop show the window at
+# 20 frames a second, which reads as a drop.
+BUS=$(tr '\0' '\n' < /proc/$P/environ | grep '^DBUS_SESSION_BUS_ADDRESS=' | cut -d= -f2-)
 cd "$BIN"
-env DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XAUTHORITY="$XA" SDL_AUDIODRIVER=dummy \
+env DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XAUTHORITY="$XA" DBUS_SESSION_BUS_ADDRESS="$BUS" SDL_AUDIODRIVER=dummy \
     RUSH2_SIM=1 RUSH2_SIM_TURBO=0 RUSH2_SIM_SHOW=1 RUSH2_DATA_DIR="$DATA" RUSH2_TEST_RACE="$TRACK" RUSH2_TEST_RACE_CARS=0 \
     RUSH2_GPU_LOG=1 "${ENVS[@]}" \
-    perf record -q -F 499 -D 20000 -o "$OUT/perf.data" -- stdbuf -oL -eL ./Rush2Recompiled --input-script "1:A:$((SECS - 2))" 2>&1 \
+    kde-inhibit --screenSaver --power perf record -q -F 499 -D 20000 -o "$OUT/perf.data" -- stdbuf -oL -eL ./Rush2Recompiled --input-script "1:A:$((SECS - 2))" 2>&1 \
     | python3 -u -c "import sys,time
 t0=time.time()
 for l in sys.stdin: sys.stdout.write('%7.2f %s' % (time.time()-t0, l))" > "$OUT/game.log" &
@@ -54,5 +57,8 @@ pkill -INT -f "^./Rush2Recompiled --input-script" 2>/dev/null
 sleep 3
 pkill -KILL -f "^./Rush2Recompiled --input-script" 2>/dev/null
 wait
-echo "fps per 120 frames:"
-grep -a "\[gpu\]" "$OUT/game.log" | awk '{t=$1; if (p) printf "%.0f ", 120/(t-p); p=t} END {print ""}'
+# The race's seconds (the "[fps]" lines once the cars light up or the race runs: skip the first 20 s of menus and load).
+echo "fps each second (from 20 s):"
+awk '$1 >= 20 && /\[fps\]/ {printf "%.0f ", $3; n++; s += $3; if (min == "" || $3 < min) min = $3; g = $NF; sub(/ms/, "", g)} END {printf "\nmean %.1f, worst second %.1f over %d s\n", s / n, min, n}' "$OUT/game.log"
+echo "GPU per 120 frames (mean / worst ms, cube map redraw ms):"
+grep -a "\[gpu\]" "$OUT/game.log" | awk '$1 >= 20' | sed -E 's/.*workload ([0-9.]+) ms \(worst ([0-9.]+)\).*cube maps ([0-9.]+) ms a redraw \(([0-9]+).*/\1\/\2 \3x\4/' | tr '\n' ' '; echo
