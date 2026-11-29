@@ -591,12 +591,13 @@ namespace car_reflections_option {
 
 namespace reflection_rate_option {
     const std::string id = "car_reflection_rate";
-    enum class Rate : uint32_t { Thirty, Sixty, EveryFrame };
+    // Fifteen was added after the others, so it takes the next value and existing saves keep theirs.
+    enum class Rate : uint32_t { Thirty, Sixty, EveryFrame, Fifteen };
 
     // Applies the rate: how many times a second RT64 redraws the reflections, 0 for every frame.
     void apply(recomp::config::ConfigValueVariant value) {
-        static const float rates[] = { 30.0f, 60.0f, 0.0f };
-        RT64::CarReflectionUpdatesPerSecond = rates[std::min(std::get<uint32_t>(value), 2u)];
+        static const float rates[] = { 30.0f, 60.0f, 0.0f, 15.0f };
+        RT64::CarReflectionUpdatesPerSecond = rates[std::min(std::get<uint32_t>(value), 3u)];
     }
 }
 
@@ -692,11 +693,12 @@ static void add_car_reflections_option(recomp::config::Config& config) {
     config.add_enum_option(
         reflection_rate_option::id,
         "Reflection Rate",
-        "Sets how often the Cube Map reflections are redrawn. <recomp-color primary>30</recomp-color> and "
-        "<recomp-color primary>60</recomp-color> redraw them that many times a second, and "
-        "<recomp-color primary>Every Frame</recomp-color> keeps up with the screen. Higher takes more graphics card "
-        "time.",
+        "Sets how often the Cube Map reflections are redrawn. <recomp-color primary>15</recomp-color>, "
+        "<recomp-color primary>30</recomp-color> and <recomp-color primary>60</recomp-color> redraw them that many "
+        "times a second, and <recomp-color primary>Every Frame</recomp-color> keeps up with the screen. Higher takes "
+        "more graphics card time.",
         {
+            { Rate::Fifteen, "15", "15" },
             { Rate::Thirty, "30", "30" },
             { Rate::Sixty, "60", "60" },
             { Rate::EveryFrame, "EveryFrame", "Every Frame" },

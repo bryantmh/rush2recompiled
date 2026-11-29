@@ -8,7 +8,7 @@ runs. It is a change to RT64, kept in `lib/patches/rt64.patch` (edit under `lib/
 |---|---|---|---|
 | Ambient Occlusion (`ambient_occlusion`) | Off, Low, Medium, High = strength 0, 0.35, 0.6, 0.85 | Off | `RT64::AmbientOcclusionStrength` |
 | Reflection Blur (`car_reflection_blur`) | 0% to 100%, steps of 5 | 20% (0% is a mirror) | `RT64::CarReflectionBlur` (0 to 1) |
-| Reflection Rate (`car_reflection_rate`) | 30, 60, Every Frame | 30 | `RT64::CarReflectionUpdatesPerSecond` (30, 60, 0 = every frame) |
+| Reflection Rate (`car_reflection_rate`) | 15, 30, 60, Every Frame | 30 | `RT64::CarReflectionUpdatesPerSecond` (15, 30, 60, 0 = every frame) |
 | Car Sheen (`car_sheen`) | Original, All Off, All On, Cube Map | Original | none: under Cube Map the game marks draws with `gEXSetCarReflection` |
 | Car Reflections (`car_reflections`) | 5% to 100%, steps of 5 | 70% | `RT64::CarReflectionStrength` (0 to 1) |
 | Car Lighting (`car_lighting`) | Original, Light Probes | Original | none: game side only (`rush2::probes::set_mode`, [Car light probes](#car-light-probes)) |
