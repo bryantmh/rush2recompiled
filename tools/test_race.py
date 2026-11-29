@@ -217,6 +217,8 @@ def main():
     ap.add_argument('--games', action='append', default=[], help='games.json option K=V for the run')
     ap.add_argument('--config', action='append', default=[],
                     help='option of another settings file for the run, NAME.K=V (e.g. cheats.unlock_all_parts=true)')
+    ap.add_argument('--close', type=float, metavar='S', help="quit through the window's close prompt at the end and "
+                    "report a hang if the game is still up S seconds later (race_watch.py --close)")
     ap.add_argument('--shots', help='screenshot the game window at these seconds after launch (comma separated) into '
                     'DIR/shot_<seconds>.png, or T<seconds> after the title screen first came up (as the --script T times); the '
                     'window is shown for it (RUSH2_SIM_SHOW), without taking the focus')
@@ -264,7 +266,7 @@ def main():
     for kv in a.env:
         k, _, v = kv.partition('=')
         env[k] = v
-    if a.shots or a.show:
+    if a.shots or a.show or a.close:
         env['RUSH2_SIM_SHOW'] = '1'
     script = a.script or '1:A:%g' % max(1.0, a.seconds - 1)
     print('track %s, cars %s, mods %s' % (a.track, a.cars, ', '.join(mods) or 'none'), flush=True)
@@ -274,8 +276,9 @@ def main():
                        (['--records', os.path.abspath(a.records)] if a.records else []) +
                        [v for p in a.peek for v in ('--peek', p)] + (['--peek-changes'] if a.peek_changes else []) +
                        (['--motion', str(a.motion)] if a.motion is not None else []) +
+                       (['--close', str(a.close)] if a.close else []) +
                        (['--exe', a.exe] if a.exe else []), env=env, capture_output=True, text=True,
-                       timeout=a.seconds + 60)
+                       timeout=a.seconds + 60 + (a.close or 0) + 60)
     with open(os.path.join(a.out, 'watch.txt'), 'w') as f:
         f.write(r.stdout + r.stderr)
     if a.records or a.peek or a.motion is not None:

@@ -49,6 +49,13 @@ junction to the checkout's, which rsync copies as a folder (`--copy-unsafe-links
 - nfd's GTK file picker has no parent window, so it opened behind the game. `src/linux_window.cpp` makes GTK use X11
   when SDL does and makes every GTK dialog transient for the game's window as it's mapped.
 
+## Profiling on the Deck
+
+`tools/deck_profile.sh` (copied to the Deck and run over SSH in Desktop Mode) races a track from a separate data
+folder with the player's settings, logs frames per second from `RUSH2_GPU_LOG` and records a `perf` profile of every
+thread (no root needed for a process perf starts). It needs the extracted AppImage with the unstripped binary of the
+same build swapped in; the script's header has the steps. Findings: docs/hitch_profiler.md#steam-deck-the-heights-night.
+
 ## Controller haptics
 
 Rumble Mode > Enhanced's actuator haptics work on Linux as on Windows (include/dualsense_haptics.h,

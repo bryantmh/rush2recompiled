@@ -330,6 +330,10 @@ def main():
     ap.add_argument('--peek-changes', action='store_true', help='with --peek: print every change (timed from launch, '
                     'every game state) instead of the range')
     ap.add_argument('--wreck-at', type=float, help='with --trace: wreck that car this many seconds into the race')
+    ap.add_argument('--close', type=float, metavar='S', help="with --launch: end the run the way a player quits (the "
+                    "window's close button, then Quit on the prompt) instead of ending the process, and wait up to S "
+                    "seconds for it to exit; a game still up then is a hang: every thread's stack goes to "
+                    "DIR/hang_stacks.txt (cdb) and HANG ON EXIT is printed")
     ap.add_argument('--shots', help='screenshot the window at these seconds after launch (comma separated) into '
                     'DIR/shot_<seconds>.png, T<seconds> after the title screen first came up (shot_T<seconds>.png) or '
                     'R<seconds> after the race intro began (game state 10 at 0x8010C0D0: the grid in place, before the '
@@ -491,9 +495,44 @@ def main():
     with open(os.path.join(a.out, 'events.txt'), 'w') as f:
         f.write('\n'.join(events + [''] + summary) + '\n')
     print('\n'.join([''] + summary))
+    if proc and proc.poll() is None and a.close:
+        close_game(proc, a.close, a.out, exe)
     if proc and proc.poll() is None:
         proc.terminate()
     return 0
+
+
+def close_game(proc, seconds, out, exe):
+    """Quits as a player does: WM_CLOSE to the window, then LEFT and ENTER to pick Quit on the game's prompt (posted
+    clicks are ignored; tools/shutdown_time.py does the same on the player's own setup). Prints how long the exit
+    took, or dumps every thread's stack if the game is still up after `seconds`."""
+    user32 = ctypes.windll.user32
+    hwnd = hidden_desktop.find_window(proc.pid)
+    if not hwnd:
+        print('close: no window')
+        return
+    t0 = time.monotonic()
+    user32.PostMessageW(hwnd, 0x10, 0, 0)   # WM_CLOSE
+    time.sleep(1.0)
+    if proc.poll() is None:   # in game: the quit prompt
+        for key in (0x25, 0x0D):   # LEFT (extended, or SDL reads the numpad's), ENTER
+            sc = user32.MapVirtualKeyW(key, 0) << 16 | (1 << 24 if key == 0x25 else 0)
+            user32.PostMessageW(hwnd, 0x100, key, sc | 1)
+            time.sleep(0.1)
+            user32.PostMessageW(hwnd, 0x101, key, sc | 0xC0000001)
+            time.sleep(0.6)
+    while proc.poll() is None and time.monotonic() - t0 < seconds:
+        time.sleep(0.1)
+    if proc.poll() is None:
+        cdb = r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+        stacks = subprocess.run([cdb, '-pv', '-p', str(proc.pid), '-y', os.path.dirname(exe), '-c', '~*kc 30;qd'], capture_output=True,
+                                text=True, errors='replace').stdout
+        path = os.path.join(out, 'hang_stacks.txt')
+        with open(path, 'w') as f:
+            f.write(stacks)
+        print('HANG ON EXIT: still running %.0f s after the close; stacks in %s' % (seconds, path))
+    else:
+        print('closed in %.1f s' % (time.monotonic() - t0))
 
 
 if __name__ == '__main__':

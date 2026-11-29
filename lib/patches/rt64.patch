@@ -401,6 +401,79 @@ index 3f74ea2..ea41ec9 100644
      });
  
      NLOHMANN_JSON_SERIALIZE_ENUM(ReplacementAutoPath, {
+diff --git a/src/common/rt64_tmem_hasher.h b/src/common/rt64_tmem_hasher.h
+index 8c6af2b..fd6f75c 100644
+--- a/src/common/rt64_tmem_hasher.h
++++ b/src/common/rt64_tmem_hasher.h
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <cstring>
++
+ // Referenced from zstd.
+ 
+ static unsigned bitScanForward64(uint64_t val) {
+@@ -66,21 +68,24 @@ namespace RT64 {
+             const uint32_t tmemMask = halfTMEM ? TMEMMask16 : TMEMMask8;
+             const uint32_t tmemAddress = (loadTile.tmem << 3) & tmemMask;
+             uint64_t tlutBitset[4] = {};
++
++            // Rush 2 recomp: the TLUT bytes in use are marked in a table of the 256 byte values (a store per byte, with
++            // nothing carried from one byte to the next) and turned into the same bitset once at the end. Building the
++            // bitset byte by byte (an OR into a variable shift of the word the byte picks) took about 44% of the
++            // graphics thread on a Steam Deck on palette textured courses. The hash is unchanged.
++            const bool tlutParse = (version >= 5) && usesTLUT;
++            alignas(16) uint8_t tlutSeen[256];
++            if (tlutParse) {
++                memset(tlutSeen, 0, sizeof(tlutSeen));
++            }
++
+             auto hashUpdate = [&](const uint8_t *tmemBytes, uint32_t byteCount) {
+                 XXH3_64bits_update(&xxh3, tmemBytes, byteCount);
+ 
+                 // Version 5 parses every byte individually if TLUT is enabled to determine the TLUT bytes that can be hashed.
+-                if ((version >= 5) && usesTLUT) {
+-                    if (loadTile.siz == G_IM_SIZ_4b) {
+-                        for (uint32_t i = 0; i < byteCount; i++) {
+-                            tlutBitset[0] |= (1ULL << (tmemBytes[i] & 0xFU));
+-                            tlutBitset[0] |= (1ULL << ((tmemBytes[i] >> 4U) & 0xFU));
+-                        }
+-                    }
+-                    else {
+-                        for (uint32_t i = 0; i < byteCount; i++) {
+-                            tlutBitset[tmemBytes[i] >> 6U] |= (1ULL << (tmemBytes[i] & 0x3FU));
+-                        }
++                if (tlutParse) {
++                    for (uint32_t i = 0; i < byteCount; i++) {
++                        tlutSeen[tmemBytes[i]] = 1;
+                     }
+                 }
+             };
+@@ -141,6 +146,23 @@ namespace RT64 {
+                 }
+             }
+ 
++            // Rush 2 recomp: the bitset from the bytes seen (see tlutSeen): each nibble of a CI4 byte, or the byte itself.
++            if (tlutParse) {
++                const bool CI4Bits = (loadTile.siz == G_IM_SIZ_4b);
++                for (uint32_t b = 0; b < 256; b++) {
++                    if (tlutSeen[b] == 0) {
++                        continue;
++                    }
++
++                    if (CI4Bits) {
++                        tlutBitset[0] |= (1ULL << (b & 0xFU)) | (1ULL << ((b >> 4U) & 0xFU));
++                    }
++                    else {
++                        tlutBitset[b >> 6U] |= (1ULL << (b & 0x3FU));
++                    }
++                }
++            }
++
+             // If TLUT is active, we also hash the corresponding palette bytes.
+             if (usesTLUT) {
+                 const bool CI4 = (loadTile.siz == G_IM_SIZ_4b);
 diff --git a/src/common/rt64_user_configuration.h b/src/common/rt64_user_configuration.h
 index 4857f22..5646b55 100644
 --- a/src/common/rt64_user_configuration.h
@@ -765,7 +838,7 @@ index c29e4b2..f865c16 100644
          void processRDPLists(uint32_t dlStartAdddress, DisplayList* dlStart, DisplayList* dlEnd);
          void processDisplayLists(uint32_t dlStartAdddress, DisplayList *dlStart);
 diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
-index 3227ab1..3634fc9 100644
+index 3227ab1..9214876 100644
 --- a/src/hle/rt64_present_queue.cpp
 +++ b/src/hle/rt64_present_queue.cpp
 @@ -10,6 +10,9 @@
@@ -778,7 +851,23 @@ index 3227ab1..3634fc9 100644
      // PresentQueue
  
      PresentQueue::PresentQueue() {
-@@ -400,9 +403,19 @@ namespace RT64 {
+@@ -192,6 +195,7 @@ namespace RT64 {
+                 else {
+                     lockedWorkloadMutex = true;
+                     ext.sharedResources->workloadMutex.lock();
++                    ext.workloadQueue->waitForSubmittedFrames(); // Rush 2 recomp: pipelined frames still on the GPU.
+                 }
+ 
+                 RenderTargetKey colorTargetKey(presentFb->addressStart, presentFb->width, presentFb->siz, Framebuffer::Type::Color);
+@@ -228,6 +232,7 @@ namespace RT64 {
+ 
+                 lockedWorkloadMutex = true;
+                 ext.sharedResources->workloadMutex.lock();
++                ext.workloadQueue->waitForSubmittedFrames(); // Rush 2 recomp: pipelined frames still on the GPU.
+ 
+                 RenderTargetKey colorTargetKey(fbAddress, scratchFb.width, scratchFb.siz, Framebuffer::Type::Color);
+                 colorTarget = &targetManager.get(colorTargetKey, true);
+@@ -400,9 +405,19 @@ namespace RT64 {
  
                  RenderCommandSemaphore *waitSemaphore = drawSemaphores[swapChainIndex].get();
                  presentTimestamp = Timer::current();
@@ -798,7 +887,7 @@ index 3227ab1..3634fc9 100644
          }
      }
  
-@@ -411,6 +424,7 @@ namespace RT64 {
+@@ -411,6 +426,7 @@ namespace RT64 {
              std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
              InterpolatedFrameCounters &frameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
              frameCounters.presented = frameCounters.count;
@@ -806,7 +895,7 @@ index 3227ab1..3634fc9 100644
          }
  
          ext.sharedResources->interpolatedCondition.notify_all();
-@@ -447,7 +461,9 @@ namespace RT64 {
+@@ -447,7 +463,9 @@ namespace RT64 {
          int processCursor = -1;
          bool skipPresent = false;
          uint32_t displayTimingRate = UINT32_MAX;
@@ -817,7 +906,7 @@ index 3227ab1..3634fc9 100644
          bool swapChainValid = !ext.swapChain->needsResize();
          while (presentThreadRunning) {
              {
-@@ -489,10 +505,16 @@ namespace RT64 {
+@@ -489,10 +507,16 @@ namespace RT64 {
                      ext.sharedResources->setSwapChainRate(std::min(ext.appWindow->getRefreshRate(), displayTimingRate));
                  }
  
@@ -1341,10 +1430,15 @@ index 7a8c13b..c1aaabd 100644
          GameConfiguration gameConfig;
          uint32_t displayListAddress;
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
-index 5a331aa..3ac9c89 100644
+index 5a331aa..0e1f8c2 100644
 --- a/src/hle/rt64_workload_queue.cpp
 +++ b/src/hle/rt64_workload_queue.cpp
-@@ -11,6 +11,9 @@
+@@ -7,10 +7,14 @@
+ #include "common/rt64_thread.h"
+ 
+ #include "rt64_present_queue.h"
++#include "render/rt64_retire_bin.h"
+ 
  #define ENABLE_HIGH_RESOLUTION_RENDERER 1
  
  namespace RT64 {
@@ -1354,7 +1448,31 @@ index 5a331aa..3ac9c89 100644
      // WorkloadQueue
  
      WorkloadQueue::WorkloadQueue() {
-@@ -49,6 +52,7 @@ namespace RT64 {
+@@ -32,6 +36,23 @@ namespace RT64 {
+             delete idleThread;
+         }
+ 
++        // Rush 2 recomp: what's left in the retire bin goes now, while the device is still up.
++        RetireBin::enabled = false;
++        RetireBin::flushAll();
++
++        // Rush 2 recomp: the completion thread stops only after the render thread, which may have been waiting on it to
++        // finish a frame it submitted while stopping. It finishes the frames still queued first.
++        {
++            std::scoped_lock<std::mutex> completionLock(completionMutex);
++            completionRunning = false;
++        }
++
++        completionCondition.notify_all();
++        if (completionThread != nullptr) {
++            completionThread->join();
++            delete completionThread;
++        }
++
+         workloadIdCondition.notify_all();
+     }
+ 
+@@ -49,6 +70,7 @@ namespace RT64 {
  
      void WorkloadQueue::advanceToNextWorkload() {
          int nextWriteCursor = (writeCursor + 1) % workloads.size();
@@ -1362,7 +1480,7 @@ index 5a331aa..3ac9c89 100644
  
          // Stall the thread until the barrier is lifted if we're trying to write on a workload being used by the GPU.
          bool waitForBarrier;
-@@ -102,7 +106,10 @@ namespace RT64 {
+@@ -102,16 +124,43 @@ namespace RT64 {
          vertexProcessor = std::make_unique<VertexProcessor>(ext.device);
          framebufferRenderer = std::make_unique<FramebufferRenderer>(ext.workloadGraphicsWorker, true, ext.createdGraphicsAPI, ext.shaderLibrary);
          renderFramebufferManager = std::make_unique<RenderFramebufferManager>(ext.device);
@@ -1374,7 +1492,40 @@ index 5a331aa..3ac9c89 100644
  
          projectionProcessor.setup(ext.workloadGraphicsWorker);
          transformProcessor.setup(ext.workloadGraphicsWorker);
-@@ -214,8 +221,10 @@ namespace RT64 {
+         tileProcessor.setup(ext.workloadGraphicsWorker);
+         lookAtProcessor.setup(ext.workloadGraphicsWorker);
+ 
++        // Rush 2 recomp: pipelined frames (see the header). The idle thread gets its own command list and fence, as
++        // the render thread's take turns and may be in flight.
++        pipelineEnabled = (getenv("RUSH2_RT64_SERIAL") == nullptr);
++        spareCommandList = ext.workloadGraphicsWorker->commandQueue->createCommandList();
++        spareCommandFence = ext.device->createCommandFence();
++        spareQueryPool = ext.device->createQueryPool(queryPool->getCount());
++        idleCommandList = ext.workloadGraphicsWorker->commandQueue->createCommandList();
++        idleCommandFence = ext.device->createCommandFence();
++        RetireBin::enabled = pipelineEnabled;
++        if (pipelineEnabled) {
++            BufferUploader *ringing[] = { projectionProcessor.bufferUploader.get(), transformProcessor.bufferUploader.get(), tileProcessor.bufferUploader.get(),
++                lookAtProcessor.bufferUploader.get(), ext.workloadTilesUploader, ext.workloadVelocityUploader, ext.workloadExtrasUploader, framebufferRenderer->shaderUploader.get() };
++
++            for (BufferUploader *uploader : ringing) {
++                if (uploader != nullptr) {
++                    uploader->ringUploads = true;
++                }
++            }
++        }
++
++        fprintf(stderr, "[rt64] pipelined frames %s\n", pipelineEnabled ? "on" : "off");
++
+         threadsRunning = true;
+         renderThread = new std::thread(&WorkloadQueue::renderThreadLoop, this);
+         idleThread = new std::thread(&WorkloadQueue::idleThreadLoop, this);
++        completionRunning = true;
++        completionThread = new std::thread(&WorkloadQueue::completionThreadLoop, this);
+     }
+ 
+     void WorkloadQueue::updateMultisampling() {
+@@ -214,8 +263,10 @@ namespace RT64 {
  
          // Find the target refresh rate from the configuration.
          const auto refreshRate = ext.sharedResources->userConfig.refreshRate;
@@ -1385,7 +1536,7 @@ index 5a331aa..3ac9c89 100644
              workloadConfig.targetRate = ext.sharedResources->swapChainRate;
              break;
          case UserConfiguration::RefreshRate::Manual:
-@@ -699,7 +708,10 @@ namespace RT64 {
+@@ -699,7 +750,10 @@ namespace RT64 {
  
              workerMutex.lock();
              ext.workloadGraphicsWorker->commandList->begin();
@@ -1397,7 +1548,7 @@ index 5a331aa..3ac9c89 100644
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
              framebufferRenderer->endFramebuffers(ext.workloadGraphicsWorker, &workload.drawBuffers, &workload.outputBuffers, workloadConfig.raytracingEnabled);
              framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
-@@ -838,6 +850,23 @@ namespace RT64 {
+@@ -838,19 +892,103 @@ namespace RT64 {
              }
  
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 1);
@@ -1421,54 +1572,95 @@ index 5a331aa..3ac9c89 100644
              ext.workloadGraphicsWorker->commandList->end();
              framebufferRenderer->waitForUploaders();
              ext.workloadGraphicsWorker->execute();
-@@ -849,6 +878,46 @@ namespace RT64 {
-             const uint64_t *frameTimestamps = queryPool->getResults();
-             rendererGPUProfiler.log(double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0);
+-            ext.workloadGraphicsWorker->wait();
+-            workerMutex.unlock();
  
-+            // Rush 2 recomp: RUSH2_GPU_LOG prints the workloads' mean GPU time every 120 and the car lights' part of it
-+            // (FramebufferRenderer::submitCarLights), as "[gpu]" lines in the game log.
-+            if (gpuLog) {
-+                static double gpuSum = 0.0, lightSum = 0.0, partSum[4] = {};
-+                static uint32_t gpuCount = 0, lightCount = 0;
-+                gpuSum += double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
-+                for (uint32_t q = 0; q < framebufferRenderer->carLightQueryCount; q++) {
-+                    const uint64_t *t = &frameTimestamps[2 + q * CarLightQueryStride];
-+                    lightSum += double(t[4] - t[0]) / 1000000.0;
-+                    for (uint32_t k = 0; k < 4; k++) {
-+                        partSum[k] += double(t[k + 1] - t[k]) / 1000000.0;
+-            // Update the GPU profiler with the results from the timestamps of the frame.
+-            queryPool->queryResults();
+-            const uint64_t *frameTimestamps = queryPool->getResults();
+-            rendererGPUProfiler.log(double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0);
++            // Rush 2 recomp: what follows the GPU finishing the frame: run here after the wait, or by the completion thread
++            // for a pipelined frame (the frame's own query pool and query counts, as the next frame may be recording).
++            RenderQueryPool *framePool = queryPool.get();
++            const uint32_t frameCarLightQueries = framebufferRenderer->carLightQueryCount;
++            const uint32_t frameOcclusionQueries = framebufferRenderer->occlusionQueryCount;
++            auto finishFrame = [this, framePool, frameCarLightQueries, frameOcclusionQueries]() {
++                // Update the GPU profiler with the results from the timestamps of the frame.
++                framePool->queryResults();
++                const uint64_t *frameTimestamps = framePool->getResults();
++                rendererGPUProfiler.log(double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0);
++
++                // Rush 2 recomp: RUSH2_GPU_LOG prints the workloads' mean GPU time every 120 and the car lights' part of it
++                // (FramebufferRenderer::submitCarLights), as "[gpu]" lines in the game log.
++                if (gpuLog) {
++                    static double gpuSum = 0.0, lightSum = 0.0, partSum[4] = {};
++                    static uint32_t gpuCount = 0, lightCount = 0;
++                    gpuSum += double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
++                    for (uint32_t q = 0; q < frameCarLightQueries; q++) {
++                        const uint64_t *t = &frameTimestamps[2 + q * CarLightQueryStride];
++                        lightSum += double(t[4] - t[0]) / 1000000.0;
++                        for (uint32_t k = 0; k < 4; k++) {
++                            partSum[k] += double(t[k + 1] - t[k]) / 1000000.0;
++                        }
++                    }
++
++                    static double occlusionSum[2] = {};
++                    for (uint32_t q = 0; q < frameOcclusionQueries; q++) {
++                        const uint64_t *t = &frameTimestamps[OcclusionQueryFirst + q * OcclusionQueryStride];
++                        occlusionSum[0] += double(t[1] - t[0]) / 1000000.0;
++                        occlusionSum[1] += double(t[2] - t[1]) / 1000000.0;
++                    }
++
++                    lightCount += (frameCarLightQueries > 0) ? 1 : 0;
++                    if (++gpuCount == 120) {
++                        fprintf(stderr, "[gpu] workload %.3f ms, car lights %.3f ms (light %.3f, glow %.3f, copy %.3f, composite %.3f; %u of %u workloads), ambient occlusion %.3f ms (occlusion %.3f, apply %.3f)\n",
++                            gpuSum / gpuCount, lightSum / gpuCount, partSum[0] / gpuCount, partSum[1] / gpuCount, partSum[2] / gpuCount, partSum[3] / gpuCount, lightCount, gpuCount,
++                            (occlusionSum[0] + occlusionSum[1]) / gpuCount, occlusionSum[0] / gpuCount, occlusionSum[1] / gpuCount);
++                        gpuSum = 0.0;
++                        lightSum = 0.0;
++                        for (double &v : partSum) {
++                            v = 0.0;
++                        }
++
++                        occlusionSum[0] = 0.0;
++                        occlusionSum[1] = 0.0;
++
++                        gpuCount = 0;
++                        lightCount = 0;
 +                    }
 +                }
 +
-+                static double occlusionSum[2] = {};
-+                for (uint32_t q = 0; q < framebufferRenderer->occlusionQueryCount; q++) {
-+                    const uint64_t *t = &frameTimestamps[OcclusionQueryFirst + q * OcclusionQueryStride];
-+                    occlusionSum[0] += double(t[1] - t[0]) / 1000000.0;
-+                    occlusionSum[1] += double(t[2] - t[1]) / 1000000.0;
++                // Indicate to the texture cache it's safe to delete the textures if no locks are active.
++                ext.textureCache->decrementLock();
++            };
++
++            if (pipelineActive) {
++                std::function<void()> completion = std::move(frameCompletion);
++                frameCompletion = nullptr;
++                {
++                    std::scoped_lock<std::mutex> completionLock(completionMutex);
++                    completionQueue.push_back({ ext.workloadGraphicsWorker->commandFence.get(), ++submittedSerial, [finishFrame, completion]() {
++                        finishFrame();
++                        if (completion) {
++                            completion();
++                        }
++                    } });
 +                }
-+
-+                lightCount += (framebufferRenderer->carLightQueryCount > 0) ? 1 : 0;
-+                if (++gpuCount == 120) {
-+                    fprintf(stderr, "[gpu] workload %.3f ms, car lights %.3f ms (light %.3f, glow %.3f, copy %.3f, composite %.3f; %u of %u workloads), ambient occlusion %.3f ms (occlusion %.3f, apply %.3f)\n",
-+                        gpuSum / gpuCount, lightSum / gpuCount, partSum[0] / gpuCount, partSum[1] / gpuCount, partSum[2] / gpuCount, partSum[3] / gpuCount, lightCount, gpuCount,
-+                        (occlusionSum[0] + occlusionSum[1]) / gpuCount, occlusionSum[0] / gpuCount, occlusionSum[1] / gpuCount);
-+                    gpuSum = 0.0;
-+                    lightSum = 0.0;
-+                    for (double &v : partSum) {
-+                        v = 0.0;
-+                    }
-+
-+                    occlusionSum[0] = 0.0;
-+                    occlusionSum[1] = 0.0;
-+
-+                    gpuCount = 0;
-+                    lightCount = 0;
-+                }
+ 
+-            // Indicate to the texture cache it's safe to delete the textures if no locks are active.
+-            ext.textureCache->decrementLock();
++                completionCondition.notify_all();
++                workerMutex.unlock();
 +            }
-+
-             // Indicate to the texture cache it's safe to delete the textures if no locks are active.
-             ext.textureCache->decrementLock();
++            else {
++                ext.workloadGraphicsWorker->wait();
++                workerMutex.unlock();
++                finishFrame();
++            }
          }
-@@ -888,6 +957,16 @@ namespace RT64 {
+ 
+         if ((overrideTarget != nullptr) && !usingMSAA) {
+@@ -888,6 +1026,16 @@ namespace RT64 {
          uint32_t displayRateForTicks = 0;
          int processCursor = -1;
          bool frameReduction = false;
@@ -1485,12 +1677,19 @@ index 5a331aa..3ac9c89 100644
          while (threadsRunning) {
              {
                  std::unique_lock<std::mutex> cursorLock(cursorMutex);
-@@ -997,9 +1076,40 @@ namespace RT64 {
+@@ -997,9 +1145,47 @@ namespace RT64 {
                      }
                  }
  
 +                // The ticks aren't used at a variable rate, and start over when the mode changes back.
 +                const bool variableFrames = generateInterpolatedFrames && workloadConfig.variableRate;
++
++                // Rush 2 recomp: pipelined frames (see the header), at a variable or a fixed refresh rate: a frame is
++                // recorded while the GPU draws the one before. At a variable rate a frame waits for the one two before it
++                // to be shown instead of the one before.
++                const bool pipelined = pipelineEnabled && generateInterpolatedFrames && (curFrame.workloads.size() == 1) && !workloadConfig.raytracingEnabled;
++                const uint32_t shownLag = pipelined ? 1 : 0;
++                bool pipelinedSubmitted = false;
 +                const int64_t variableFrameMicro = variableFrames ? (1000000 / workload.viOriginalRate) : 0;
 +                if (variableFrames) {
 +                    originalRateForTicks = 0;
@@ -1527,7 +1726,7 @@ index 5a331aa..3ac9c89 100644
                      logicalTicks += workloadConfig.targetRate;
                      displayFrames = uint32_t((logicalTicks - displayTicks) / workload.viOriginalRate);
                      deltaTimeMs = 1.0f / float(workloadConfig.targetRate);
-@@ -1040,6 +1150,7 @@ namespace RT64 {
+@@ -1040,6 +1226,7 @@ namespace RT64 {
                  curFrameCounters.skipped = false;
                  curFrameCounters.presented = 0;
                  curFrameCounters.available = 0;
@@ -1535,7 +1734,7 @@ index 5a331aa..3ac9c89 100644
                  curFrameCounters.count = displayFrames;
  
                  // Create as many render targets as required to store the interpolated targets.
-@@ -1064,9 +1175,10 @@ namespace RT64 {
+@@ -1064,9 +1251,10 @@ namespace RT64 {
                  uint32_t targetIndex = 0;
                  uint32_t framesRendered = 0;
                  int64_t renderTimeTotalMicro = 0;
@@ -1547,7 +1746,7 @@ index 5a331aa..3ac9c89 100644
                          const int64_t currentTimeMicro = workloadTimer.elapsedMicroseconds() - setupTimeMicro;
                          const int64_t expectedTimeMicro = frame * maxTimePerFrameMicro;
                          const int64_t measuredFrameMicro = renderTimeTotalMicro / framesRendered;
-@@ -1079,11 +1191,81 @@ namespace RT64 {
+@@ -1079,11 +1267,81 @@ namespace RT64 {
  
                      RenderTarget *overrideTarget = nullptr;
                      uint32_t overrideModifier = 0;
@@ -1561,7 +1760,7 @@ index 5a331aa..3ac9c89 100644
 +                            if (useDifferentCounters && (variableLastSubmitted > 0)) {
 +                                std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
 +                                interpolatedCondition.wait_until(interpolatedLock, Timer::current() + frameTime, [&]() {
-+                                    return prevFrameCounters.shown >= variableLastSubmitted;
++                                    return prevFrameCounters.shown + shownLag >= variableLastSubmitted;
 +                                });
 +                            }
 +                        }
@@ -1571,7 +1770,7 @@ index 5a331aa..3ac9c89 100644
 +                            if (!pastEnd) {
 +                                std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
 +                                interpolatedCondition.wait_until(interpolatedLock, frameEnd, [&]() {
-+                                    return curFrameCounters.shown >= frame;
++                                    return curFrameCounters.shown + shownLag >= frame;
 +                                });
 +
 +                                pastEnd = Timer::current() >= frameEnd;
@@ -1597,7 +1796,7 @@ index 5a331aa..3ac9c89 100644
 +
 +                                std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
 +                                interpolatedCondition.wait_until(interpolatedLock, Timer::current() + frameTime, [&]() {
-+                                    return curFrameCounters.shown >= frame;
++                                    return curFrameCounters.shown + shownLag >= frame;
 +                                });
 +                            }
 +                        }
@@ -1630,8 +1829,84 @@ index 5a331aa..3ac9c89 100644
                          // Override the render target.
                          if (usingMSAA || (frame > 0)) {
                              overrideTarget = interpolatedTargets[targetIndex].get();
-@@ -1132,7 +1314,7 @@ namespace RT64 {
-                     if (generateInterpolatedFrames && (usingMSAA || (frame > 0))) {
+@@ -1116,6 +1374,57 @@ namespace RT64 {
+                         ext.workloadExtrasUploader->submit(ext.workloadGraphicsWorker, { extrasUpload });
+                     }
+ 
++                    // Rush 2 recomp: a pipelined frame takes the command list, fence and query pool of the frame two
++                    // before it, once that one is done, and hands itself to the present queue when the GPU finishes it.
++                    bool pipelinedSkip = false;
++                    if (pipelined) {
++                        if (submittedSerial > 0) {
++                            waitForCompletion(submittedSerial - 1);
++                        }
++
++                        RetireBin::flush();
++
++                        std::swap(ext.workloadGraphicsWorker->commandList, spareCommandList);
++                        std::swap(ext.workloadGraphicsWorker->commandFence, spareCommandFence);
++                        std::swap(queryPool, spareQueryPool);
++
++                        const bool advanceWorkloadId = (frame == 0);
++                        const uint64_t frameWorkloadId = workload.workloadId;
++                        const bool addAvailable = usingMSAA || (frame > 0);
++                        InterpolatedFrameCounters *frameCounters = &curFrameCounters;
++
++                        // At a fixed rate the game frame's frames stop at this one if the next game frame is already
++                        // waiting, checked as the frame starts (the serial path checks once it's drawn).
++                        if (!variableFrames && addAvailable) {
++                            std::scoped_lock<std::mutex> cursorLock(cursorMutex);
++                            pipelinedSkip = ((frame + 1) < displayFrames) && (writeCursor != threadCursor);
++                        }
++
++                        const bool frameSkipped = pipelinedSkip;
++                        frameCompletion = [this, advanceWorkloadId, frameWorkloadId, addAvailable, frameCounters, frameSkipped]() {
++                            if (advanceWorkloadId) {
++                                threadAdvanceWorkloadId(frameWorkloadId);
++                            }
++
++                            if (addAvailable) {
++                                {
++                                    std::scoped_lock<std::mutex> managerLock(ext.sharedResources->interpolatedMutex);
++                                    frameCounters->skipped = frameSkipped;
++                                    frameCounters->available++;
++                                }
++
++                                ext.sharedResources->interpolatedCondition.notify_all();
++                            }
++                        };
++
++                        pipelineActive = true;
++                        pipelinedSubmitted = true;
++                    }
++                    else {
++                        // No frame is in flight before one that isn't pipelined.
++                        RetireBin::flushAll();
++                    }
++
+                     int64_t renderTimeMicro = workloadTimer.elapsedMicroseconds();
+                     threadRenderFrame(curFrame, prevFrame, workloadConfig, workload.debuggerRenderer, workload.debuggerCamera, curFrameWeight, prevFrameWeight, deltaTimeMs,
+                         interpolationTargetKey, interpolationTargetFbPairIndex, overrideTarget, overrideModifier, velocityUploaderUsed, uploadExtras, tileInterpolationUsed, lookAtInterpolationUsed);
+@@ -1123,16 +1432,23 @@ namespace RT64 {
+                     // Add total time the frame took to render.
+                     renderTimeTotalMicro += workloadTimer.elapsedMicroseconds() - renderTimeMicro;
+ 
++                    pipelineActive = false;
++
++                    if (pipelinedSkip) {
++                        skipWorkloadNow = true;
++                        displayTicks += workload.viOriginalRate * (displayFrames - (frame + 1));
++                    }
++
+                     // After one frame is rendered, we indicate the workload has been processed so the present thread can start presenting frames as soon as it can.
+-                    if (frame == 0) {
++                    if ((frame == 0) && !pipelined) {
+                         threadAdvanceWorkloadId(workload.workloadId);
+                     }
+ 
+                     // For every additional frame, we increase the frames available and notify the present queue.
+-                    if (generateInterpolatedFrames && (usingMSAA || (frame > 0))) {
++                    if (generateInterpolatedFrames && (usingMSAA || (frame > 0)) && !pipelined) {
                          {
                              std::scoped_lock<std::mutex> cursorLock(cursorMutex);
 -                            skipWorkloadNow = ((frame + 1) < displayFrames) && (writeCursor != threadCursor);
@@ -1639,7 +1914,7 @@ index 5a331aa..3ac9c89 100644
                          }
  
                          {
-@@ -1150,8 +1332,16 @@ namespace RT64 {
+@@ -1150,8 +1466,22 @@ namespace RT64 {
                      }
  
                      framesRendered++;
@@ -1649,6 +1924,12 @@ index 5a331aa..3ac9c89 100644
 +                        skippedFrames = (frame + 1) < displayFrames;
 +                        break;
 +                    }
++                }
++
++                // Rush 2 recomp: the game frame's pipelined frames all finish before anything else goes on.
++                if (pipelinedSubmitted) {
++                    waitForSubmittedFrames();
++                    RetireBin::flushAll();
                  }
  
 +                variableLastSubmitted = variableFrames ? framesRendered : 0;
@@ -1656,11 +1937,93 @@ index 5a331aa..3ac9c89 100644
                  // Set the skipped parameter on the frame counter if the workload wasn't skipped but some of its frames were.
                  if (skippedFrames && !skipWorkloadNow) {
                      {
+@@ -1176,6 +1506,55 @@ namespace RT64 {
+         }
+     }
+     
++    void WorkloadQueue::completionThreadLoop() {
++        Thread::setCurrentThreadName("RT64 Completion");
++
++        while (true) {
++            PendingFrame pending;
++            {
++                std::unique_lock<std::mutex> completionLock(completionMutex);
++                completionCondition.wait(completionLock, [&]() {
++                    return !completionQueue.empty() || !completionRunning;
++                });
++
++                // Frames still queued when the queue stops are finished first: the render thread may be waiting on them.
++                if (completionQueue.empty()) {
++                    return;
++                }
++
++                pending = std::move(completionQueue.front());
++                completionQueue.pop_front();
++            }
++
++            ext.workloadGraphicsWorker->commandQueue->waitForCommandFence(pending.fence);
++            pending.done();
++
++            {
++                std::scoped_lock<std::mutex> completionLock(completionMutex);
++                completedSerial = pending.serial;
++            }
++
++            completionCondition.notify_all();
++        }
++    }
++
++    void WorkloadQueue::waitForCompletion(uint64_t serial) {
++        std::unique_lock<std::mutex> completionLock(completionMutex);
++        completionCondition.wait(completionLock, [&]() {
++            return completedSerial >= serial;
++        });
++    }
++
++    void WorkloadQueue::waitForSubmittedFrames() {
++        uint64_t serial;
++        {
++            std::scoped_lock<std::mutex> completionLock(completionMutex);
++            serial = submittedSerial;
++        }
++
++        waitForCompletion(serial);
++    }
++
+     void WorkloadQueue::idleThreadLoop() {
+         // Beware traveler as you enter the zone of dirty driver hacks. Given N64 games are not exactly a demanding thing to render
+         // nowadays for modern GPUs and due to how the plugin's cooperative multiqueue system works, it's sometimes just not possible
+@@ -1196,7 +1575,8 @@ namespace RT64 {
+         Thread::setCurrentThreadName("RT64 Idle");
+ 
+         const ShaderRecord &idle = ext.shaderLibrary->idle;
+-        RenderCommandList *commandList = ext.workloadGraphicsWorker->commandList.get();
++        // Rush 2 recomp: its own command list and fence, as the render thread's take turns and may be in flight.
++        RenderCommandList *commandList = idleCommandList.get();
+         while (threadsRunning) {
+             {
+                 std::unique_lock<std::mutex> idleLock(idleMutex);
+@@ -1212,8 +1592,8 @@ namespace RT64 {
+                     commandList->setComputePipelineLayout(idle.pipelineLayout.get());
+                     commandList->dispatch(1, 1, 1);
+                     commandList->end();
+-                    ext.workloadGraphicsWorker->execute();
+-                    ext.workloadGraphicsWorker->wait();
++                    ext.workloadGraphicsWorker->commandQueue->executeCommandLists(commandList, idleCommandFence.get());
++                    ext.workloadGraphicsWorker->commandQueue->waitForCommandFence(idleCommandFence.get());
+                     workerMutex.unlock();
+                 }
+                 
 diff --git a/src/hle/rt64_workload_queue.h b/src/hle/rt64_workload_queue.h
-index bde2f03..b92a1c4 100644
+index bde2f03..d11e36a 100644
 --- a/src/hle/rt64_workload_queue.h
 +++ b/src/hle/rt64_workload_queue.h
-@@ -8,6 +8,7 @@
+@@ -5,9 +5,12 @@
+ #pragma once
+ 
+ #include <array>
++#include <deque>
++#include <functional>
  
  #include "common/rt64_enhancement_configuration.h"
  #include "common/rt64_profiling_timer.h"
@@ -1668,7 +2031,7 @@ index bde2f03..b92a1c4 100644
  #include "common/rt64_user_configuration.h"
  #include "render/rt64_framebuffer_renderer.h"
  #include "render/rt64_projection_processor.h"
-@@ -56,12 +57,15 @@ namespace RT64 {
+@@ -56,12 +59,15 @@ namespace RT64 {
              float aspectRatioScale = 1.0f;
              float extAspectPercentage = 1.0f;
              uint32_t targetRate = 0;
@@ -1684,6 +2047,113 @@ index bde2f03..b92a1c4 100644
          int threadCursor;
          int writeCursor;
          int barrierCursor;
+@@ -101,6 +107,35 @@ namespace RT64 {
+         uint32_t prevFrameIndex = uint32_t(gameFrames.size()) - 1;
+         uint32_t curFrameIndex = 0;
+ 
++        // Rush 2 recomp: pipelined frames. At a variable or fixed refresh rate the interpolated frames of a game frame are
++        // recorded while the GPU still draws the one before, instead of the render thread waiting for each frame's
++        // fence before starting the next (docs/hitch_profiler.md#frame-rate-cap-the-render-thread-waits-on-the-gpu-every-frame).
++        // Two command lists, fences and query pools take turns; the completion thread waits on each frame's fence in
++        // order and runs what used to follow the wait (the texture cache unlock, the GPU timings, handing the frame
++        // to the present queue). At most one frame is in flight while the next is recorded, and the queue drains at
++        // the end of each game frame. RUSH2_RT64_SERIAL=1 keeps the old one-frame-at-a-time path.
++        struct PendingFrame {
++            RenderCommandFence *fence = nullptr;
++            uint64_t serial = 0;
++            std::function<void()> done;
++        };
++
++        bool pipelineEnabled = false;
++        bool pipelineActive = false; // The frame being recorded is pipelined.
++        std::function<void()> frameCompletion; // Run once the pipelined frame's GPU work is done.
++        std::unique_ptr<RenderCommandList> spareCommandList;
++        std::unique_ptr<RenderCommandFence> spareCommandFence;
++        std::unique_ptr<RenderQueryPool> spareQueryPool;
++        std::unique_ptr<RenderCommandList> idleCommandList;
++        std::unique_ptr<RenderCommandFence> idleCommandFence;
++        std::deque<PendingFrame> completionQueue;
++        std::mutex completionMutex;
++        std::condition_variable completionCondition;
++        uint64_t submittedSerial = 0;
++        uint64_t completedSerial = 0;
++        std::thread *completionThread = nullptr;
++        bool completionRunning = false; // Cleared (under completionMutex) once the render thread has stopped.
++
+         WorkloadQueue();
+         ~WorkloadQueue();
+         void reset();
+@@ -122,5 +157,8 @@ namespace RT64 {
+         void threadAdvanceWorkloadId(uint64_t newWorkloadId);
+         void renderThreadLoop();
+         void idleThreadLoop();
++        void completionThreadLoop(); // Rush 2 recomp.
++        void waitForCompletion(uint64_t serial); // Rush 2 recomp: until the pipelined frame of this serial is done.
++        void waitForSubmittedFrames(); // Rush 2 recomp: until every pipelined frame submitted so far is done.
+     };
+ };
+\ No newline at end of file
+diff --git a/src/render/rt64_buffer_uploader.cpp b/src/render/rt64_buffer_uploader.cpp
+index de997a0..aaf9cba 100644
+--- a/src/render/rt64_buffer_uploader.cpp
++++ b/src/render/rt64_buffer_uploader.cpp
+@@ -85,9 +85,27 @@ namespace RT64 {
+             const size_t requiredSize = u.srcDataIndexRange.second * u.srcDataStride;
+             BufferPair &bufferPair = *u.dstPair;
+             if ((bufferPair.defaultBuffer != nullptr) && (!u.valid() || (bufferPair.allocatedSize >= requiredSize))) {
++                // Rush 2 recomp: a ringing uploader writes this submit into the other upload buffer.
++                if (ringUploads && u.valid()) {
++                    if (bufferPair.spareUploadBuffer == nullptr) {
++                        bufferPair.spareUploadBuffer = worker->device->createBuffer(RenderBufferDesc::UploadBuffer(bufferPair.allocatedSize));
++                    }
++
++                    std::swap(bufferPair.uploadBuffer, bufferPair.spareUploadBuffer);
++                }
++
+                 continue;
+             }
+ 
++            // Rush 2 recomp: a ringing uploader's frame before this one may still be using the old buffers.
++            if (ringUploads) {
++                bufferPair.retiredUploadBuffer = std::move(bufferPair.uploadBuffer);
++                bufferPair.retiredSpareUploadBuffer = std::move(bufferPair.spareUploadBuffer);
++                bufferPair.retiredDefaultBuffer = std::move(bufferPair.defaultBuffer);
++                bufferPair.retiredDefaultViews = std::move(bufferPair.defaultViews);
++            }
++
++            bufferPair.spareUploadBuffer.reset();
+             bufferPair.defaultViews.clear();
+             
+             // Recreate the buffer pair.
+diff --git a/src/render/rt64_buffer_uploader.h b/src/render/rt64_buffer_uploader.h
+index 08d9d2f..8740ae7 100644
+--- a/src/render/rt64_buffer_uploader.h
++++ b/src/render/rt64_buffer_uploader.h
+@@ -19,6 +19,16 @@ namespace RT64 {
+         std::vector<std::unique_ptr<RenderBufferFormattedView>> defaultViews;
+         uint64_t allocatedSize = 0;
+ 
++        // Rush 2 recomp: a ringing uploader (BufferUploader::ringUploads) writes each submit into the other of two
++        // upload buffers, so the CPU never writes one the GPU may still copy from (a frame still running while the
++        // next one is recorded, WorkloadQueue's pipelined frames). A recreated pair keeps its previous buffers alive
++        // until the next recreation, by when the frame that used them has finished.
++        std::unique_ptr<RenderBuffer> spareUploadBuffer;
++        std::unique_ptr<RenderBuffer> retiredUploadBuffer;
++        std::unique_ptr<RenderBuffer> retiredSpareUploadBuffer;
++        std::unique_ptr<RenderBuffer> retiredDefaultBuffer;
++        std::vector<std::unique_ptr<RenderBufferFormattedView>> retiredDefaultViews;
++
+         const RenderBuffer *get() const {
+             return defaultBuffer.get();
+         }
+@@ -54,6 +64,7 @@ namespace RT64 {
+         std::condition_variable readyCondition;
+         RenderDevice *device;
+         std::vector<Upload> pendingUploads;
++        bool ringUploads = false; // Rush 2 recomp: see BufferPair::spareUploadBuffer.
+ 
+         BufferUploader(RenderDevice *device);
+         ~BufferUploader();
 diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
 index 69a82ac..478fd47 100644
 --- a/src/render/rt64_descriptor_sets.h
@@ -1772,17 +2242,19 @@ index 69a82ac..478fd47 100644
          uint32_t TMEM;
          uint32_t RGBA32;
 diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
-index 9fae0d4..021feff 100644
+index 9fae0d4..72c4473 100644
 --- a/src/render/rt64_framebuffer_renderer.cpp
 +++ b/src/render/rt64_framebuffer_renderer.cpp
-@@ -4,14 +4,20 @@
+@@ -3,15 +3,22 @@
+ //
  
  #include "rt64_framebuffer_renderer.h"
- 
++#include "rt64_retire_bin.h"
++
 +#include <cfloat>
 +#include <map>
 +#include <unordered_map>
-+
+ 
  #include "../include/rt64_extended_gbi.h"
  
  #include "common/rt64_elapsed_timer.h"
@@ -1796,7 +2268,7 @@ index 9fae0d4..021feff 100644
  
  #include "rt64_descriptor_sets.h"
  #include "rt64_render_worker.h"
-@@ -50,8 +56,14 @@ namespace interop {
+@@ -50,8 +57,14 @@ namespace interop {
  };
  
  namespace RT64 {
@@ -1812,7 +2284,7 @@ index 9fae0d4..021feff 100644
      RenderRect convertFixedRect(FixedRect rect, hlslpp::float2 resScale, int32_t fbWidth, float aspectRatioScale, float extOriginPercentage, int32_t horizontalMisalignment, uint16_t leftOrigin, uint16_t rightOrigin) {
          if (!rect.isNull()) {
              auto computeOrigin = [=](uint16_t origin) {
-@@ -169,6 +181,11 @@ namespace RT64 {
+@@ -169,6 +182,11 @@ namespace RT64 {
      
      void FramebufferRenderer::resetFramebuffers(RenderWorker *worker, bool ubershadersVisible, float ditherNoiseStrength, const RenderMultisampling &multisampling) {
          instanceDrawCallVector.clear();
@@ -1824,7 +2296,16 @@ index 9fae0d4..021feff 100644
          hitGroupVector.clear();
          renderIndicesVector.clear();
          rspSmoothNormalVector.clear();
-@@ -250,6 +267,9 @@ namespace RT64 {
+@@ -221,6 +239,8 @@ namespace RT64 {
+         textureCacheReplacementMapEnabled = textureCache->textureMap.replacementMapEnabled;
+         dynamicTextureViewVector.clear();
+         dynamicTextureBarrierVector.clear();
++        prevDynamicIndices.swap(curDynamicIndices);
++        curDynamicIndices.clear();
+     }
+ 
+     void FramebufferRenderer::createGPUTiles(const DrawCallTile *callTiles, uint32_t callTileCount, interop::GPUTile *dstGPUTiles, const FramebufferManager *fbManager, 
+@@ -250,6 +270,9 @@ namespace RT64 {
                      gpuTile.flags.fromCopy = true;
                      gpuTile.flags.rawTMEM = false;
                      gpuTile.flags.hasMipmaps = false;
@@ -1834,7 +2315,7 @@ index 9fae0d4..021feff 100644
                  }
              }
              else {
-@@ -258,20 +278,31 @@ namespace RT64 {
+@@ -258,34 +281,49 @@ namespace RT64 {
                  bool textureReplaced = false;
                  bool hasMipmaps = false;
                  bool shiftedByHalf = false;
@@ -1871,7 +2352,40 @@ index 9fae0d4..021feff 100644
              }
          }
      }
-@@ -470,7 +501,7 @@ namespace RT64 {
+ 
+     uint32_t FramebufferRenderer::getDestinationIndex() {
++        // Rush 2 recomp: skipping the slots the frame before used for its dynamic textures (see the header).
+         uint32_t dstIndex;
+-        if (textureCacheFreeSpaces.empty()) {
+-            dstIndex = textureCacheSize++;
+-        }
+-        else {
+-            dstIndex = textureCacheFreeSpaces.back();
+-            textureCacheFreeSpaces.pop_back();
+-        }
++        do {
++            if (textureCacheFreeSpaces.empty()) {
++                dstIndex = textureCacheSize++;
++            }
++            else {
++                dstIndex = textureCacheFreeSpaces.back();
++                textureCacheFreeSpaces.pop_back();
++            }
++        } while (prevDynamicIndices.find(dstIndex) != prevDynamicIndices.end());
+ 
++        curDynamicIndices.insert(dstIndex);
+         return dstIndex;
+     }
+     
+@@ -312,6 +350,7 @@ namespace RT64 {
+         
+         const bool createSet = (descTextureSet == nullptr) || (descTextureSet->textureCacheSize < (textureCacheSize + 1));
+         if (createSet) {
++            retiredDescTextureSet = std::move(descTextureSet); // Rush 2 recomp: see the header.
+             descTextureSet = std::make_unique<FramebufferRendererDescriptorTextureSet>(worker->device, ((textureCacheSize + 1) * 3) / 2);
+         }
+ 
+@@ -470,7 +509,7 @@ namespace RT64 {
          bool previousVertexTestZ = false;
          const RenderPipeline *previousPipeline = nullptr;
          RenderRect previousScissor;
@@ -1880,7 +2394,7 @@ index 9fae0d4..021feff 100644
          RenderDescriptorSet *descRealFbSet = framebuffer.descRealFbSet->get();
          RenderDescriptorSet *descDummyFbSet = framebuffer.descDummyFbSet->get();
  
-@@ -508,92 +539,684 @@ namespace RT64 {
+@@ -508,92 +547,690 @@ namespace RT64 {
              }
          };
  
@@ -1907,8 +2421,10 @@ index 9fae0d4..021feff 100644
 +            const int32_t halfHeight = int32_t(colorTarget->height + 1) / 2;
 +            if ((fbStorage->occlusionTexture == nullptr) || (fbStorage->occlusionWidth != colorTarget->width) || (fbStorage->occlusionHeight != colorTarget->height) ||
 +                (fbStorage->occlusionApplyDepthTexture != depthTarget->texture.get())) {
-+                fbStorage->occlusionApplySet.reset();
-+                fbStorage->occlusionFramebuffer.reset();
++                // The old ones into the retire bin: the frame before may still use them (render/rt64_retire_bin.h).
++                RetireBin::retire(fbStorage->occlusionApplySet);
++                RetireBin::retire(fbStorage->occlusionFramebuffer);
++                RetireBin::retire(fbStorage->occlusionTexture);
 +                fbStorage->occlusionTexture = device->createTexture(RenderTextureDesc::ColorTarget(uint32_t(halfWidth), uint32_t(halfHeight), RenderFormat::R16G16_FLOAT));
 +                const RenderTexture *occlusionTexture = fbStorage->occlusionTexture.get();
 +                fbStorage->occlusionFramebuffer = device->createFramebuffer(RenderFramebufferDesc(&occlusionTexture, 1));
@@ -2030,7 +2546,8 @@ index 9fae0d4..021feff 100644
 +            if (pass.done || !pass.fogged || !pass.hasSky || !pass.rectSet || (pass.cb.haze <= 0.0f)) {
 +                return;
 +            }
-+
+ 
+-                    previousCallType = drawCall.type;
 +            pass.done = true;
 +            const RenderRect rect(std::max(pass.rect.left, 0), std::max(pass.rect.top, 0),
 +                std::min(pass.rect.right, int32_t(colorTarget->width)), std::min(pass.rect.bottom, int32_t(colorTarget->height)));
@@ -2082,8 +2599,7 @@ index 9fae0d4..021feff 100644
 +                pendingCarLights.clear();
 +                return;
 +            }
- 
--                    previousCallType = drawCall.type;
++
 +            const int32_t width = int32_t(colorTarget->width);
 +            const int32_t height = int32_t(colorTarget->height);
 +            const int32_t halfWidth = (width + 1) / 2;
@@ -2092,13 +2608,13 @@ index 9fae0d4..021feff 100644
 +                if (!any) {
 +                    total = r;
 +                    any = true;
-                 }
++                }
 +                else {
 +                    total.left = std::min(total.left, r.left);
 +                    total.top = std::min(total.top, r.top);
 +                    total.right = std::max(total.right, r.right);
 +                    total.bottom = std::max(total.bottom, r.bottom);
-+                }
+                 }
 +            };
  
 -                const auto &triangles = drawCall.triangles;
@@ -2131,13 +2647,7 @@ index 9fae0d4..021feff 100644
 +                    }
                  }
 +            }
- 
--                // A new pass must be started if decals are required and something wrote to the depth buffer before this call.
--                const interop::OtherMode otherMode = triangles.shaderDesc.otherMode;
--                bool depthDecal = (otherMode.zMode() == ZMODE_DEC);
--                bool depthWrite = otherMode.zUpd();
--                if (depthDecal) {
--                    switchToDepthRead();
++
 +            if (!anyArea || (anyCB == nullptr)) {
 +                pendingCarLights.clear();
 +                return;
@@ -2155,9 +2665,13 @@ index 9fae0d4..021feff 100644
 +            RenderDevice *device = worker->device;
 +            if ((fbStorage->carLightTexture == nullptr) || (fbStorage->carLightWidth != colorTarget->width) || (fbStorage->carLightHeight != colorTarget->height) ||
 +                (fbStorage->carLightColorTexture != colorTarget->texture.get()) || (fbStorage->carLightDepthTexture != depthTarget->texture.get())) {
-+                fbStorage->carLightCompositeSet.reset();
-+                fbStorage->carLightFramebuffer.reset();
-+                fbStorage->carGlowFramebuffer.reset();
++                // The old ones into the retire bin: the frame before may still use them (render/rt64_retire_bin.h).
++                RetireBin::retire(fbStorage->carLightCompositeSet);
++                RetireBin::retire(fbStorage->carLightFramebuffer);
++                RetireBin::retire(fbStorage->carGlowFramebuffer);
++                RetireBin::retire(fbStorage->carLightTexture);
++                RetireBin::retire(fbStorage->carGlowTexture);
++                RetireBin::retire(fbStorage->carSceneTexture);
 +                fbStorage->carLightTexture = device->createTexture(RenderTextureDesc::ColorTarget(uint32_t(halfWidth), uint32_t(halfHeight), RenderFormat::R16G16B16A16_FLOAT));
 +                fbStorage->carGlowTexture = device->createTexture(RenderTextureDesc::ColorTarget(colorTarget->width, colorTarget->height, RenderFormat::R16G16B16A16_FLOAT));
 +                fbStorage->carSceneTexture = device->createTexture(RenderTextureDesc::ColorTarget(colorTarget->width, colorTarget->height, colorTarget->format, colorTarget->multisampling));
@@ -2197,7 +2711,13 @@ index 9fae0d4..021feff 100644
 +                RenderTextureBarrier(fbStorage->carLightTexture.get(), RenderTextureLayout::COLOR_WRITE),
 +                RenderTextureBarrier(fbStorage->carGlowTexture.get(), RenderTextureLayout::COLOR_WRITE)
 +            };
-+
+ 
+-                // A new pass must be started if decals are required and something wrote to the depth buffer before this call.
+-                const interop::OtherMode otherMode = triangles.shaderDesc.otherMode;
+-                bool depthDecal = (otherMode.zMode() == ZMODE_DEC);
+-                bool depthWrite = otherMode.zUpd();
+-                if (depthDecal) {
+-                    switchToDepthRead();
 +            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, lightWrite, uint32_t(std::size(lightWrite)));
 +
 +            // The lamps' light, at half resolution.
@@ -2270,10 +2790,7 @@ index 9fae0d4..021feff 100644
 +                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE),
 +                RenderTextureBarrier(fbStorage->carSceneTexture.get(), RenderTextureLayout::SHADER_READ)
 +            };
- 
--                if (previousScissor != triangles.scissor) {
--                    worker->commandList->setScissors(triangles.scissor);
--                    previousScissor = triangles.scissor;
++
 +            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, afterCopy, uint32_t(std::size(afterCopy)));
 +
 +            if (timed) {
@@ -2333,7 +2850,10 @@ index 9fae0d4..021feff 100644
 +
 +                previousCallType = drawCall.type;
 +            }
-+
+ 
+-                if (previousScissor != triangles.scissor) {
+-                    worker->commandList->setScissors(triangles.scissor);
+-                    previousScissor = triangles.scissor;
 +            const auto &triangles = drawCall.triangles;
 +            assert(triangles.pipeline != nullptr);
 +
@@ -2576,8 +3096,8 @@ index 9fae0d4..021feff 100644
 +            if ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && (drawCall.triangles.carLightIndex != -1)) {
 +                if (drawCall.triangles.carLightIndex >= 0) {
 +                    pendingCarLights.push_back(drawCall.triangles.carLightIndex);
-                 }
- 
++                }
++
 +                continue;
 +            }
 +
@@ -2599,7 +3119,7 @@ index 9fae0d4..021feff 100644
 +                    pass.rect.top = std::min(pass.rect.top, scissor.top);
 +                    pass.rect.right = std::max(pass.rect.right, scissor.right);
 +                    pass.rect.bottom = std::max(pass.rect.bottom, scissor.bottom);
-+                }
+                 }
 +            }
 +
 +            if ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && (drawCall.triangles.skyFogIndex >= 0) &&
@@ -2619,7 +3139,7 @@ index 9fae0d4..021feff 100644
 +            if ((!pendingCarLights.empty() || !heldParticles.empty()) && ends3D) {
 +                finish3D();
 +            }
-+
+ 
 +            switch (drawCall.type) {
 +            case InstanceDrawCall::Type::IndexedTriangles:
 +            case InstanceDrawCall::Type::RawTriangles:
@@ -2628,7 +3148,7 @@ index 9fae0d4..021feff 100644
                  break;
              };
              case InstanceDrawCall::Type::FillRect: {
-@@ -638,6 +1261,10 @@ namespace RT64 {
+@@ -638,6 +1275,10 @@ namespace RT64 {
              }
          }
  
@@ -2639,7 +3159,7 @@ index 9fae0d4..021feff 100644
          // Mark targets for resolve.
          if (fbStorage->colorTarget != nullptr) {
              fbStorage->colorTarget->markForResolve();
-@@ -1316,6 +1943,533 @@ namespace RT64 {
+@@ -1316,6 +1957,542 @@ namespace RT64 {
      }
  #endif
  
@@ -3049,6 +3569,10 @@ index 9fae0d4..021feff 100644
 +                slot.vertexCapacity = ((vertexCount * 3) / 2 + 255) & ~255U;
 +                const RenderBufferFlags bufferFlags = RenderBufferFlag::VERTEX | RenderBufferFlag::STORAGE | RenderBufferFlag::UNORDERED_ACCESS;
 +                const uint64_t posSize = uint64_t(slot.vertexCapacity) * sizeof(float) * 4;
++                slot.retiredBuffers[0] = std::move(slot.posBuffer);
++                slot.retiredBuffers[1] = std::move(slot.normBuffer);
++                slot.retiredBuffers[2] = std::move(slot.spareNormBuffer);
++                slot.retiredBuffers[3] = std::move(slot.cubePosBuffer);
 +                slot.posBuffer = device->createBuffer(RenderBufferDesc::DefaultBuffer(posSize, bufferFlags));
 +                slot.normBuffer = device->createBuffer(RenderBufferDesc::UploadBuffer(posSize, RenderBufferFlag::VERTEX));
 +                slot.cubePosBuffer = device->createBuffer(RenderBufferDesc::DefaultBuffer(posSize * 6, bufferFlags));
@@ -3067,6 +3591,11 @@ index 9fae0d4..021feff 100644
 +            // more than one cut into few. The triangles' winding gives the normals their side, turned around for parts
 +            // drawn with a mirroring world transform, so a car's normals all point the same way through its surface
 +            // (which way, CarReflectionPS.hlsl works out), on its concave parts too.
++            if (slot.spareNormBuffer == nullptr) {
++                slot.spareNormBuffer = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(slot.vertexCapacity) * sizeof(float) * 4, RenderBufferFlag::VERTEX));
++            }
++
++            std::swap(slot.normBuffer, slot.spareNormBuffer);
 +            float *normals = reinterpret_cast<float *>(slot.normBuffer->map());
 +            std::vector<float> pointNormals;
 +            std::vector<uint32_t> pointVertices;
@@ -3173,7 +3702,7 @@ index 9fae0d4..021feff 100644
      void FramebufferRenderer::addFramebuffer(const DrawParams &p) {
          assert(p.fbStorage != nullptr);
          
-@@ -1450,8 +2604,18 @@ namespace RT64 {
+@@ -1450,8 +2627,18 @@ namespace RT64 {
          uint32_t vertexTestZFaceIndicesStart = 0;
          int32_t vertexTestZCallIndex = -1;
          RenderViewport viewportClip;
@@ -3192,7 +3721,7 @@ index 9fae0d4..021feff 100644
              if (proj.scissorRect.isNull()) {
                  continue;
              }
-@@ -1506,6 +2670,453 @@ namespace RT64 {
+@@ -1506,6 +2693,453 @@ namespace RT64 {
                  viewportClip = convertViewportRect(viewport.rect(viewportClipRatios), p.resolutionScale, p.fbWidth, projInvRatioScale, extOriginPercentage, 0.0f, viewportOrigin, viewportOrigin);
              }
  
@@ -3646,7 +4175,7 @@ index 9fae0d4..021feff 100644
              for (uint32_t d = 0; (d < proj.gameCallCount) && (globalCallIndex < p.maxGameCall); d++) {
                  const GameCall &call = proj.gameCalls[d];
                  renderIndices.instanceIndex = call.callDesc.callIndex;
-@@ -1623,6 +3234,21 @@ namespace RT64 {
+@@ -1623,6 +3257,21 @@ namespace RT64 {
                          triangles.vertexTestZ = (vertexTestZCallIndex >= 0);
                          triangles.postBlendDitherNoise = false;
  
@@ -3668,7 +4197,7 @@ index 9fae0d4..021feff 100644
                          float invRatioScale = 1.0f / aspectRatioScale;
                          float horizontalMisalignment = 0.0f;
                          switch (proj.type) {
-@@ -1747,6 +3373,63 @@ namespace RT64 {
+@@ -1747,6 +3396,63 @@ namespace RT64 {
  #           endif
                  {
                      rasterScene.instanceIndices.push_back(instanceIndex);
@@ -3732,7 +4261,7 @@ index 9fae0d4..021feff 100644
                  }
  
                  instanceDrawCallVector.push_back(instanceDrawCall);
-@@ -1754,6 +3437,8 @@ namespace RT64 {
+@@ -1754,6 +3460,8 @@ namespace RT64 {
              }
          }
  
@@ -3742,14 +4271,15 @@ index 9fae0d4..021feff 100644
          checkRtScene(rtScene);
  #   endif
 diff --git a/src/render/rt64_framebuffer_renderer.h b/src/render/rt64_framebuffer_renderer.h
-index 3add9c3..01cd20a 100644
+index 3add9c3..0afcdec 100644
 --- a/src/render/rt64_framebuffer_renderer.h
 +++ b/src/render/rt64_framebuffer_renderer.h
-@@ -5,12 +5,17 @@
+@@ -5,12 +5,18 @@
  #pragma once
  
  #include <stdint.h>
 +#include <chrono>
++#include <unordered_set>
  
  #include "common/rt64_emulator_configuration.h"
  #include "common/rt64_user_configuration.h"
@@ -3763,7 +4293,7 @@ index 3add9c3..01cd20a 100644
  #include "shared/rt64_frame_params.h"
  #include "shared/rt64_gpu_tile.h"
  #include "shared/rt64_render_indices.h"
-@@ -58,6 +63,89 @@ namespace RT64 {
+@@ -58,6 +64,93 @@ namespace RT64 {
          uint32_t indexCount;
      };
  
@@ -3791,6 +4321,10 @@ index 3add9c3..01cd20a 100644
 +        std::unique_ptr<RenderBuffer> posBuffer;
 +        std::unique_ptr<RenderBuffer> normBuffer;
 +        std::unique_ptr<RenderBuffer> cubePosBuffer;
++        // The normals are written into the other of two buffers each frame, and grown buffers are kept until the next
++        // growth: the frame before may still be drawing from them (WorkloadQueue's pipelined frames).
++        std::unique_ptr<RenderBuffer> spareNormBuffer;
++        std::unique_ptr<RenderBuffer> retiredBuffers[4];
 +        uint32_t vertexCapacity = 0;
 +        std::unique_ptr<CarReflectionDescriptorSet> descriptorSet;
 +        std::unique_ptr<RenderTarget> atlasColorTarget;
@@ -3853,7 +4387,7 @@ index 3add9c3..01cd20a 100644
      struct FramebufferRenderer {
          std::vector<uint32_t> textureCacheVersions;
          std::vector<Texture *> textureCacheTextures;
-@@ -67,6 +155,16 @@ namespace RT64 {
+@@ -67,6 +160,16 @@ namespace RT64 {
          uint32_t textureCacheGlobalVersion = 0;
          bool textureCacheReplacementMapEnabled = false;
          std::vector<InstanceDrawCall> instanceDrawCallVector;
@@ -3870,7 +4404,20 @@ index 3add9c3..01cd20a 100644
          std::vector<RenderPipelineProgram> hitGroupVector;
          std::vector<interop::RenderIndices> renderIndicesVector;
          std::vector<DynamicTextureView> dynamicTextureViewVector;
-@@ -165,6 +263,9 @@ namespace RT64 {
+@@ -89,6 +192,12 @@ namespace RT64 {
+         RenderPipeline *postBlendDitherNoiseSubNegativePipeline = nullptr;
+         std::unique_ptr<FramebufferRendererDescriptorCommonSet> descCommonSet;
+         std::unique_ptr<FramebufferRendererDescriptorTextureSet> descTextureSet;
++        // Rush 2 recomp: the frame before may still be drawing (WorkloadQueue's pipelined frames), so a frame never puts a
++        // dynamic texture (a render target or tile copy drawn as a texture) in a slot the frame before used for one, and
++        // a texture set replaced by a bigger one is kept until the next replacement.
++        std::unordered_set<uint32_t> prevDynamicIndices;
++        std::unordered_set<uint32_t> curDynamicIndices;
++        std::unique_ptr<FramebufferRendererDescriptorTextureSet> retiredDescTextureSet;
+         std::unique_ptr<RenderTexture> dummyColorTarget;
+         std::unique_ptr<RenderTexture> dummyDepthTarget;
+         std::unique_ptr<RenderTextureView> dummyColorTargetView;
+@@ -165,6 +274,9 @@ namespace RT64 {
          void submitRSPSmoothNormalCompute(RenderWorker *worker, const OutputBuffers *outputBuffers);
          bool submitDepthAccess(RenderWorker *worker, RenderFramebufferStorage *fbStorage, bool readOnly, bool &depthState);
          void submitRasterScene(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const RasterScene &rasterScene, bool &depthState);
@@ -4669,6 +5216,85 @@ index 5c40c18..2e33dae 100644
 -};
 \ No newline at end of file
 +};
+diff --git a/src/render/rt64_render_target.cpp b/src/render/rt64_render_target.cpp
+index 81917bc..955f79c 100644
+--- a/src/render/rt64_render_target.cpp
++++ b/src/render/rt64_render_target.cpp
+@@ -12,6 +12,7 @@
+ #include "shared/rt64_texture_copy.h"
+ 
+ #include "rt64_raster_shader.h"
++#include "rt64_retire_bin.h"
+ 
+ #define PRINT_CONSTRUCTOR_DESTRUCTOR 0
+ 
+@@ -38,19 +39,20 @@ namespace RT64 {
+     }
+ 
+     void RenderTarget::releaseTextures() {
+-        textureView.reset();
+-        resolvedTextureView.reset();
+-        texture.reset();
+-        resolvedTexture.reset();
+-        downsampledTexture.reset();
+-        dummyTexture.reset();
+-        textureFramebuffer.reset();
+-        resolveFramebuffer.reset();
+-        targetCopyDescSet.reset();
+-        textureCopyDescSet.reset();
+-        textureResolveDescSet.reset();
+-        filterDescSet.reset();
+-        fbWriteDescSet.reset();
++        // Rush 2 recomp: into the retire bin, as a frame still in flight may use them (render/rt64_retire_bin.h).
++        RetireBin::retire(textureView);
++        RetireBin::retire(resolvedTextureView);
++        RetireBin::retire(texture);
++        RetireBin::retire(resolvedTexture);
++        RetireBin::retire(downsampledTexture);
++        RetireBin::retire(dummyTexture);
++        RetireBin::retire(textureFramebuffer);
++        RetireBin::retire(resolveFramebuffer);
++        RetireBin::retire(targetCopyDescSet);
++        RetireBin::retire(textureCopyDescSet);
++        RetireBin::retire(textureResolveDescSet);
++        RetireBin::retire(filterDescSet);
++        RetireBin::retire(fbWriteDescSet);
+     }
+ 
+     bool RenderTarget::resize(RenderWorker *worker, uint32_t newWidth, uint32_t newHeight) {
+diff --git a/src/render/rt64_render_target_manager.cpp b/src/render/rt64_render_target_manager.cpp
+index 494d99e..49702b6 100644
+--- a/src/render/rt64_render_target_manager.cpp
++++ b/src/render/rt64_render_target_manager.cpp
+@@ -6,6 +6,8 @@
+ 
+ #include "xxHash/xxh3.h"
+ 
++#include "rt64_retire_bin.h"
++
+ namespace RT64 {
+     // RenderTargetKey
+ 
+@@ -128,6 +130,11 @@ namespace RT64 {
+     }
+ 
+     void RenderFramebufferManager::destroyAll() {
++        // Rush 2 recomp: into the retire bin, as a frame still in flight may use them (render/rt64_retire_bin.h).
++        for (auto &it : storageMap) {
++            RetireBin::retireValue(std::move(it.second));
++        }
++
+         storageMap.clear();
+     }
+ 
+@@ -135,6 +142,7 @@ namespace RT64 {
+         auto it = storageMap.begin();
+         while (it != storageMap.end()) {
+             if ((it->second.colorTarget == renderTarget) || (it->second.depthTarget == renderTarget)) {
++                RetireBin::retireValue(std::move(it->second)); // Rush 2 recomp: see destroyAll.
+                 it = storageMap.erase(it);
+             }
+             else {
 diff --git a/src/render/rt64_render_target_manager.h b/src/render/rt64_render_target_manager.h
 index 7368711..b9bc226 100644
 --- a/src/render/rt64_render_target_manager.h
@@ -4713,6 +5339,78 @@ index 7368711..b9bc226 100644
          void setup(RenderDevice *device, const RenderFramebufferKey &framebufferKey, RenderTarget *colorTarget, RenderTarget *depthTarget);
      };
  
+diff --git a/src/render/rt64_retire_bin.h b/src/render/rt64_retire_bin.h
+new file mode 100644
+index 0000000..864c75a
+--- /dev/null
++++ b/src/render/rt64_retire_bin.h
+@@ -0,0 +1,66 @@
++//
++// RT64
++//
++
++#pragma once
++
++#include <atomic>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++namespace RT64 {
++    // Rush 2 recomp: GPU objects replaced or destroyed while frames are in flight (WorkloadQueue's pipelined frames: a
++    // frame is recorded while the GPU still draws the one before). A render target that grows, a framebuffer storage
++    // dropped with it, the car light or ambient occlusion textures remade for a new size: the frame before (or an
++    // earlier command of the same frame) may still use the old ones. They go in the bin instead of being freed, and
++    // WorkloadQueue::renderThreadLoop flushes it before each frame once the frame two before is done: a flush frees what
++    // was retired before the previous flush, so an object outlives every frame recorded while it was current.
++    struct RetireBin {
++        // Off (objects freed at once) unless pipelined frames are on, and again once the render thread has stopped,
++        // so nothing waits in the bin past the device.
++        static inline std::atomic<bool> enabled = false;
++        static inline std::mutex mutex;
++        static inline std::vector<std::shared_ptr<void>> current;
++        static inline std::vector<std::shared_ptr<void>> previous;
++
++        template<typename T>
++        static void retire(std::unique_ptr<T> &object) {
++            if (object != nullptr) {
++                if (!enabled) {
++                    object.reset();
++                    return;
++                }
++
++                std::shared_ptr<void> shared(std::move(object));
++                const std::scoped_lock lock(mutex);
++                current.emplace_back(std::move(shared));
++            }
++        }
++
++        template<typename T>
++        static void retireValue(T &&value) {
++            if (!enabled) {
++                return;
++            }
++
++            std::shared_ptr<void> shared = std::make_shared<std::decay_t<T>>(std::move(value));
++            const std::scoped_lock lock(mutex);
++            current.emplace_back(std::move(shared));
++        }
++
++        static void flush() {
++            std::vector<std::shared_ptr<void>> freed;
++            {
++                const std::scoped_lock lock(mutex);
++                freed.swap(previous);
++                previous.swap(current);
++            }
++        }
++
++        static void flushAll() {
++            flush();
++            flush();
++        }
++    };
++};
 diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
 index d1c5273..c594fa8 100644
 --- a/src/render/rt64_shader_library.cpp

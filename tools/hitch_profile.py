@@ -1,7 +1,7 @@
 """Reports the long frames in a hitch profiler log and the code each thread ran during them (test aid).
 
 Usage: python tools/hitch_profile.py LOG [--ms 20] [--game-ms 45] [--threads N] [--depth N] [--from S] [--to S] [--folded DIR]
-                                     [--brief] [--busy] [--timeline S] [--blind MS] [--sends MS] [--sym-path DIR]
+                                     [--brief] [--busy] [--timeline S] [--profile N] [--blind MS] [--sends MS] [--sym-path DIR]
 
 LOG comes from a run with RUSH2_HITCH_LOG=<file> (src/hitch_profiler.cpp, docs/hitch_profiler.md). A hitch is a gap
 of more than --ms milliseconds between two RT64 presents (what a frame time overlay shows) or of more than --game-ms
@@ -36,6 +36,11 @@ ap.add_argument('--blind', type=float, metavar='MS', help='only list the times t
                 'the last stack of each thread before the gap, then stop')
 ap.add_argument('--sends', type=float, metavar='MS', help='only list the send_dl calls (D to d: how long RT64 held the '
                 'game\'s gfx thread) of at least MS ms between --from and --to, then stop')
+ap.add_argument('--profile', type=int, metavar='N', help='only print, for --from to --to as a whole, each busy thread\'s '
+                'running CPU ms and the N functions most of it ran under (inclusive) and in (self), then stop: '
+                'steady per-frame cost, for comparing two runs where no single frame is long')
+ap.add_argument('--waits', action='store_true', help='with --profile: every sample, waiting ones too, weighted by '
+                'wall time (where a thread that sets the pace waits, e.g. a render thread on a fence or a lock)')
 ap.add_argument('--sym-path', help='folder holding a copy of the run\'s exe and its PDB (another session may have '
                 'rebuilt build/ since the run)')
 args = ap.parse_args()
@@ -244,6 +249,42 @@ if args.blind:
             last = {}
         last[tid] = sid
         prev = t
+    sys.exit(0)
+
+
+if args.profile:
+    # Steady cost over a stretch: running samples only, weighted by the CPU cycles each one stands for.
+    lo, up = bisect.bisect_left(sample_times, args.t0 * 1e6), bisect.bisect_right(sample_times, args.t1 * 1e6)
+    tot = collections.Counter()
+    incl, self_ = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+    tails = collections.defaultdict(collections.Counter)  # innermost 7 frames: where exactly it waits or works
+    for t, tid, sid, cyc in samples[lo:up]:
+        st = sym_stack(sid)
+        if not st or (not args.waits and any(w in ' '.join(st[-4:]) for w in BUSY_WAITS)):
+            continue
+        ms = TICK if args.waits else cyc / CPMS
+        th = thread_name(tid)
+        tot[th] += ms
+        for f in set(st):
+            incl[th][f] += ms
+        self_[th][st[-1]] += ms
+        tails[th][' < '.join(reversed(st[-7:]))] += ms
+    secs = (min(args.t1 * 1e6, sample_times[-1]) - max(args.t0 * 1e6, sample_times[0])) / 1e6
+    print('running CPU over %.1f s (ms per second of the stretch)' % secs)
+    # With --waits every thread fills the stretch, so show the frame threads (KEY) and the game's.
+    pick = [kv for kv in tot.most_common() if kv[0] in KEY or kv[0].startswith('[Game]')] if args.waits else tot.most_common(12)
+    for th, ms in pick:
+        if ms / secs < 5:
+            break
+        print('\n== %s: %.0f ms/s' % (th, ms / secs))
+        for f, m in incl[th].most_common(args.profile):
+            print('   %6.1f  %s' % (m / secs, f[:150]))
+        print('   -- self')
+        for f, m in self_[th].most_common(10):
+            print('   %6.1f  %s' % (m / secs, f[:150]))
+        print('   -- innermost frames')
+        for f, m in tails[th].most_common(8):
+            print('   %6.1f  %s' % (m / secs, f[:400]))
     sys.exit(0)
 
 

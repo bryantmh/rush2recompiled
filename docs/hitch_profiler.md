@@ -94,6 +94,12 @@ and their median, p90 and max, for comparing runs. `--timeline S` prints present
 `--blind MS` the times the sampler itself stalled (a thread it suspended was inside a long kernel call; its samples are
 missing there, so a report of that stretch is incomplete), `--busy` each thread's running samples only.
 
+`--profile N` (with `--from`/`--to`) reports a stretch as a whole instead of per hitch: each busy thread's running CPU
+in ms per second, its N heaviest functions (inclusive), its self time and its innermost 7 frames. That is the steady
+per-frame cost when the frame rate is low but no single frame is long. `--waits` counts every sample by wall time,
+waits included, for the frame threads only (Gfx, RT64 Workload, RT64 Present, the game's), so it shows what the
+thread that sets the pace is blocked on.
+
 ## Race start textures
 
 The race start's first frames bring hundreds of new textures, and RT64 uploads each one (copies TMEM, decodes it on the
@@ -133,3 +139,96 @@ container and drops a damaged record and everything after it. `python tools/shad
 and duplicate records, and `--extract N` writes record N's shaders out for `dxc -dumpbin`.
 
 Still open: the pacing after a hitch, and a track's first race (no texture list yet).
+
+## Frame rate cap: the render thread waits on the GPU every frame
+
+Measured 2026-11-28 on The Heights NIGHT (`the_heights_night`, SF Rush PS1 mod's N64 night version), the user's
+settings (3440x1440, MSAA 4x, AO Medium, Car Lights On, variable refresh at 174 Hz), 3 to 7 drones: 75 to 120 presents
+a second, game frames a steady 30, no long frames. The user's other tracks lock at the refresh rate.
+
+`hitch_profile.py LOG --from 15 --to 38 --profile 1 --waits`:
+
+| Thread | Where its time goes |
+|---|---|
+| RT64 Workload (renders and hands each presented frame over) | about 53% blocked in `WaitForSingleObjectEx` straight under `WorkloadQueue::threadRenderFrame`: the `ext.workloadGraphicsWorker->wait()` after `execute()` (`lib/rt64/src/hle/rt64_workload_queue.cpp`, after `commandList->end()`). About 2.2 ms CPU a frame recording it (`GameFrame::matchScene`, `FramebufferRenderer::createGPUTiles` with `TextureMap::use`/`unreplace`, `recordFramebuffer`, `submitCarReflection`) |
+| RT64 Present | waits for the workload thread (`threadPresent`, `advanceToNextWorkload`) |
+| Gfx Thread | 30 display lists a second, about 15 ms each, mostly `State::fullSync` from `texrectFlipLLE`: `fullSyncFramebufferPairTiles` (TMEM hashing and `dumpTexture` of the read-back tiles) and waiting for the workload thread to render the framebuffer it reads back |
+
+`RUSH2_GPU_LOG=1` (same run): GPU time per workload 3.3 to 3.7 ms, of which car lights 0.9 to 1.3 ms (every workload
+at night) and ambient occlusion 0.5 to 0.9 ms.
+
+So each presented frame was CPU record (about 2.2 ms), then the thread sat idle until the GPU finished that frame
+(3.5 ms of GPU work plus queue latency, about 4.8 ms measured), and only then started the next one, also waiting for
+the frame before to be shown (our variable refresh pacing): no overlap between the CPU and the GPU, 110 to 140 fps
+while the GPU sat idle half the time (why it didn't look GPU-bound).
+
+**Fixed (2026-11-28): pipelined frames** (`lib/rt64` `WorkloadQueue`, RT64 patch). At a variable refresh rate a game
+frame's interpolated frames are recorded while the GPU still draws the one before:
+
+- Two command lists, fences and query pools take turns (`spareCommandList` etc., swapped before each pipelined
+  frame once the frame two before it is done). The idle thread has its own list and fence.
+- `completionThreadLoop` waits on each frame's fence in order and runs what used to follow the wait (`finishFrame`:
+  GPU timings, `RUSH2_GPU_LOG`, the texture cache unlock), then hands the frame to the present queue (`available`,
+  the workload id for frame 0).
+- The variable rate pacing lets a frame start once the frame two before it is shown (`shownLag`), and the queue
+  drains at the end of each game frame (`waitForSubmittedFrames`), so nothing between game frames (target resizes,
+  config changes, the workload ring's barrier) ever sees a frame in flight. The present queue's direct (not
+  interpolated) paths wait for submitted frames after taking `workloadMutex`.
+- CPU-written data a frame in flight may still read is double buffered: `BufferUploader::ringUploads` (the
+  processors', workload tiles, velocity, extras and the framebuffer renderer's uploaders write each submit into the
+  other of two upload buffers, recreated buffers kept until the next recreation) and the car reflection normals
+  (`CarReflectionSlot::spareNormBuffer`, grown buffers kept in `retiredBuffers`).
+- Dynamic textures (render targets and tile copies drawn as textures) never take a texture slot the frame before
+  used for one (`FramebufferRenderer::getDestinationIndex` skips `prevDynamicIndices`), and a texture descriptor set
+  replaced by a bigger one is kept until the next replacement. Before this, frame N rewrote slot X with its own
+  target while frame N-1 still sampled slot X (found with a temporary watch on `vkUpdateDescriptorSets`: about 5 a
+  second on the render thread, none after; the 3 left in 40 s are texture cache updates, a new or upscaled texture).
+- GPU objects replaced or dropped while frames are in flight go in `RT64::RetireBin` (`render/rt64_retire_bin.h`)
+  instead of being freed: render target textures (`RenderTarget::releaseTextures`, when a target grows), framebuffer
+  storages (`RenderFramebufferManager::destroyAll*`) and the ambient occlusion and car light textures remade for a new
+  size. Each pipelined frame flushes it once the frame two before is done; a flush frees what was retired before the
+  previous flush. Without it, MSAA Off lost the device at race start (DXGI_ERROR_DEVICE_HUNG: DRED showed a draw in
+  the pipelined list faulting on "Render Target Depth", freed and remade under it when the depth target grew to an
+  interpolated color target's size). With MSAA every in-between frame draws the same multisampled target, so it
+  didn't come up there.
+- Shutdown: the completion thread stops only after the render thread has (`completionRunning`). It used to stop as
+  soon as `threadsRunning` cleared, while the render thread could still submit a frame and wait on it: the game hung
+  on quitting (gfx thread in `Application::end` joining the render thread, the render thread in `waitForCompletion`).
+- Both refresh modes: at Display (a fixed rate, the Steam Deck's setting) a game frame's frames are drawn back to
+  back, and a pipelined one checks whether the next game frame is already waiting as it starts (the serial path checks
+  once it's drawn) and hands that to the present queue with the frame (`pipelinedSkip`).
+- Every graphics API (D3D12, Vulkan, Metal: each fence is waited on by the completion thread alone, once per submit,
+  which all three allow). `RUSH2_RT64_SERIAL=1` runs the old path. The game log says `[rt64] pipelined frames on|off`.
+- Regression runs: `tools/test_race.py ... --close 20` quits the way a player does (the window's close, then Quit on
+  the prompt) and reports `closed in` or `HANG ON EXIT` with every thread's stack. The old shutdown hung 2 of 3; the
+  fixed one closed 6 of 6.
+
+Measured, same build, The Heights NIGHT, 3440x1440, the user's settings: player view with 3 drones, 174 fps (the
+display's cap, p99 gap about 6 ms) against about 140 serial; following a drone with 7 drones, 150 to 174 (about 155 in
+the bunched race start, 165 to 173 after) against 75 to 120 serial. The game frame's end drain is what's left below
+the cap in the heaviest stretch.
+
+## Steam Deck: The Heights NIGHT
+
+Measured 2026-11-29 on the user's Steam Deck (OLED, 90 Hz, Desktop Mode) with `tools/deck_profile.sh`: the user's
+settings (2x draw distance, MSAA 2x, refresh rate Display, car lights on), 7 drones. Frames per second from the
+`RUSH2_GPU_LOG` lines' timestamps (120 presented frames each).
+
+| Build, refresh rate | fps |
+|---|---|
+| Serial, Display | about 60 |
+| Serial, Variable | about 72 |
+| Pipelined, Variable | about 85 |
+| Pipelined at Display too, faster TLUT hashing (below), Display | about 90 (each 120 frames 1.33 to 1.36 s) |
+
+GPU time a frame: 5.5 ms at night (car lights 2.2 to 2.5 ms of it, their composite 1.2 ms), about 4 ms by day. perf
+over the race: the graphics thread was busy 66 to 70% of the time, and `TMEMHasher::hash` took 44% of it: version 5
+hashes find the TLUT entries a palette texture uses by OR-ing each texel byte into a bitset, a dependency chain per
+byte. `common/rt64_tmem_hasher.h` now marks the byte values seen in a 256-byte table and builds the same bitset
+once at the end: identical hashes (2.4 million random TMEM and tile cases against the pinned version, every hash
+version, on the PC and the Deck), 2.7x faster for CI8 and 1.4x for CI4 on the Deck, and the graphics thread's hashing
+samples fell 54% in the same race while it drew 50% more frames.
+
+Windows comparisons need a quiet machine: other projects' live tests (a game running in the background) cost a
+pipelined Heights NIGHT run half its frame rate once; runs interleaved under the same load (pipelined 151 to 173 fps,
+serial 110 to 150) were consistent.
