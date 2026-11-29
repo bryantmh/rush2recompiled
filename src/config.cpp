@@ -211,12 +211,13 @@ static void add_lod_option(recomp::config::Config& config) {
 
 namespace draw_distance_option {
     const std::string id = "draw_distance";
-    enum class DrawDistance : uint32_t { Original, Double, Triple, Quadruple };
+    // Saved by key name (config.json), so values can be inserted without a migration.
+    enum class DrawDistance : uint32_t { Original, OneAndHalf, Double, Triple, Quadruple };
 
     float factor(recomp::config::ConfigValueVariant value) {
-        constexpr float factors[] = { 1.0f, 2.0f, 3.0f, 4.0f };
+        constexpr float factors[] = { 1.0f, 1.5f, 2.0f, 3.0f, 4.0f };
         uint32_t i = std::get<uint32_t>(value);
-        return i < 4 ? factors[i] : 1.0f;
+        return i < std::size(factors) ? factors[i] : 1.0f;
     }
 }
 
@@ -233,6 +234,7 @@ static void add_draw_distance_option(recomp::config::Config& config) {
         "original distance.",
         {
             { DrawDistance::Original, "Original", "Original" },
+            { DrawDistance::OneAndHalf, "OneAndHalf", "1.5x" },
             { DrawDistance::Double, "Double", "2x" },
             { DrawDistance::Triple, "Triple", "3x" },
             { DrawDistance::Quadruple, "Quadruple", "4x" },
