@@ -103,6 +103,7 @@ namespace {
             { Cfg::Games, "stunt_scoring", static_cast<uint32_t>(rush2::stunt2049::Scoring::Rush2),
               static_cast<uint32_t>(rush2::stunt2049::Scoring::Rush2049), -1 },
             { Cfg::Games, "rush2049_odometer", false, false, -1 },
+            { Cfg::Games, "rush2049_laps_to_go", false, false, -1 },
             { Cfg::Games, "rush2049_menus", static_cast<uint32_t>(rush2::menus2049::Mode::Off),
               static_cast<uint32_t>(rush2::menus2049::Mode::Off), -1 },
             { Cfg::Games, "rush2049_menu_fonts", false, false, -1 },

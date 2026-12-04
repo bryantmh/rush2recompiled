@@ -257,7 +257,7 @@ func = "menu_play_sound_80064908"
 before_vram = 0x80064908
 text = "    if (rush2_fancy_ufo_sound_skip(rdram, ctx) || rush2_announcer_sound(rdram, ctx) || rush2_menus49_sound(rdram, ctx)) return;"
 
-# Race start announcer (src/announcer.cpp, docs/announcer.md): the countdown's sounds
+# Race announcer (src/announcer.cpp, docs/announcer.md): the countdown's sounds
 # (func_80088DF0: 0x71 on 3, 0x72 on 2, 0x69 on 1) and GO's (func_800AE670: 0x6C as the race starts) mark their cue,
 # and menu_play_sound (hook above) plays the chosen game's announcer in their place.
 [[patches.hook]]
@@ -279,6 +279,26 @@ text = "    rush2_announcer_cue(rdram, ctx, 1);"
 func = "race_start_timer_800AE670"
 before_vram = 0x800AEB54
 text = "    rush2_announcer_cue(rdram, ctx, 0);"
+
+# The checkpoint: checkpoint_passed's second sound ($a3: 0x60 at a checkpoint or lap, a finish place call at the end)
+# marks its cue (California Speed's "Checkpoint!" in place of 0x60).
+[[patches.hook]]
+func = "checkpoint_passed_8008F220"
+before_vram = 0x8008F4A8
+text = "    rush2_announcer_checkpoint_cue(rdram, ctx);"
+
+# Laps to Go (Games tab): a human car's lap just lowered (or kept) the fewest laps any human has left, 0x8010C020
+# ($v0 before, $t7 after): Rush 2049's lap calls.
+[[patches.hook]]
+func = "checkpoint_passed_8008F220"
+before_vram = 0x8008F340
+text = "    rush2_announcer_lap(rdram, ctx);"
+
+# Test aid (RUSH2_TEST_ANNOUNCER_CAR): a computer car taken for a human one by checkpoint_passed ($t4 = its kind).
+[[patches.hook]]
+func = "checkpoint_passed_8008F220"
+before_vram = 0x8008F2F0
+text = "    rush2_announcer_test_car(rdram, ctx);"
 
 [[patches.hook]]
 func = "gfx_frame_setup_800B45B4"
@@ -9391,7 +9411,7 @@ text = "    rush2_fancy_ufo_engine_reset(rdram, ctx); rush2_engine_preview_start
 [[patches.hook]]
 func = "race_start_timer_800AE670"
 before_vram = 0x800AE670
-text = "    rush2_engine_preview_frame(rdram, ctx);"
+text = "    rush2_engine_preview_frame(rdram, ctx); rush2_announcer_frame(rdram, ctx);"
 
 [[patches.hook]]
 func = "race_setup_cars_8009E6DC"

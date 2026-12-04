@@ -613,6 +613,11 @@ bool rush2::car_engines::play_sample(uint8_t* rdram, const std::string& key, con
     return true;
 }
 
+bool rush2::car_engines::one_shot_playing() {
+    std::lock_guard lock{ mutex };
+    return one_shot.sample != nullptr;
+}
+
 bool rush2::car_engines::play_horn(uint8_t* rdram, const std::vector<int16_t>& pcm, uint32_t hz, float volume,
                                    uint32_t loop_start, float hold) {
     if (pcm.size() < 2 || hz == 0) return false;

@@ -130,7 +130,8 @@ namespace {
     // The race start announcer (src/announcer.cpp).
     constexpr const char* announcer_id = "race_announcer";
     constexpr const char* announcer_description =
-        "Which game's announcer calls the countdown and GO at the start of a race. SF Rush and Rush 2049 use Rush 2's. "
+        "Which game's announcer calls the countdown and GO at the start of a race. California Speed's also calls "
+        "\"Checkpoint!\" at each checkpoint. SF Rush and Rush 2049 use Rush 2's. "
         "California Speed needs its ROM; without it Rush 2's plays.";
     constexpr uint32_t track_songs = 0x800CC37C;    // s16[12]: index into the song table per track.
     constexpr uint32_t song_table = 0x800CC394;     // s16[8]: sequence per Rush 2 race song.

@@ -34,6 +34,10 @@ MANUAL = {
     # 0x4E (through func_800B61A8, args 0, 1, 0) as the race starts, before the music; the disc plays 0x54 with the
     # same arguments at its race start (0x8C027D9C, after the clock is set).
     0x4B: 0x58, 0x4C: 0x5A, 0x4D: 0x4E, 0x4E: 0x54,
+    # Lap calls (docs/announcer.md#laps-to-go; N64 checkpoint handler func_800D24C8 plays 0x4A, or 0x4F + laps left
+    # then 0x50): paired by what each says (transcribed) and their lengths, equal to 0.04 s. "Final lap" 0x4A = disc
+    # 0x88, "laps to go" 0x50 = 0x8D, "two" .. "seven" 0x51-0x56 = 0x5D-0x62.
+    0x4A: 0x88, 0x50: 0x8D, 0x51: 0x5D, 0x52: 0x5E, 0x53: 0x5F, 0x54: 0x60, 0x55: 0x61, 0x56: 0x62,
 }
 # The N64's per-track songs (main 0x8010FFD4, s32 per 2049 track id 0-18) and the disc's (0x8C0BA76C).
 N64_TRACK_SONGS = 0x8010FFD4

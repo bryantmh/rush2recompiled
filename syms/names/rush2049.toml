@@ -3160,6 +3160,14 @@ area = "car"
 ref = "docs/functions/rush2049_car.md#rush-2049-car-functions"
 
 [[func]]
+vram = 0x800D197C
+name = "race_event_queue"
+desc = "Queues a race event (record from func_800D18D8, list 0x80149860): +0x34 = a0 kind, +0x10 = clock 0x80152748, +0x14 = a1 (f32, 2.0 for the lap call), +0x30 = a2, +0x2C = a3, then a count and up to 4 ints from the stack (+0x1C..). The checkpoint handler (func_800D24C8) queues kind 0 with 0x4F + laps left and 0x50: 'N' then 'laps to go', played in turn [I: by what they say]."
+status = "inferred"
+area = "race"
+ref = "docs/announcer.md#laps-to-go"
+
+[[func]]
 vram = 0x800D2128
 name = "race_format_time_digits"
 sig = "void race_format_time_digits(void *a0, u8 *out, s32 time)"

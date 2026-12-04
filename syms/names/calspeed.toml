@@ -1,6 +1,14 @@
 # Function registry for calspeed. Format and tooling: tools/names.py (docstring). Keep sorted; run `names.py fmt`.
 
 [[func]]
+vram = 0x80056268
+name = "sfx_play"
+desc = "Queues a sound command (ring 0x800EC520, 64 u16, head 0x8016D17C): an id with 0x4000 set goes as id | 0x8000 (stop, 0x80055E64), else as is (0x80055E30); the audio thread (0x80056FC4) starts effect id < 0x5F (0x800555BC) or stops id & 0x7FFF when 0x8000 is set (0x80055508)."
+status = "verified"
+area = "audio"
+ref = "docs/announcer.md#how-each-game-calls-the-start"
+
+[[func]]
 vram = 0x8005629C
 name = "snd_engine_pitch_law"
 sig = "f32 snd_engine_pitch_law(f32 *pitch, s32 index, s16 slot)"
@@ -121,6 +129,15 @@ rush2 = 0x800663CC
 link = "role"
 area = "car"
 ref = "docs/calspeed_research.md#wheel-effects"
+
+[[func]]
+vram = 0x800802E8
+name = "checkpoint_passed"
+desc = "California Speed's checkpoint handler (twin of Rush 2's checkpoint_passed): next checkpoint +0x850 / +0x84E, laps +0x84D at the finish checkpoint (0x8016A13C), the fewest laps any human has left 0x800F779D; for a human car (kind 8) plays 0x5E ('Checkpoint!') at a checkpoint or lap, 0x80A7 (a stop of no sound: silent) on a lap once that count is 1, 0x7FFF at a finish; adds time bonus x (1.25 + (5 - difficulty) x 0.05) to the time allowed 0x80142774 when checkpoints are on."
+status = "verified"
+rush2 = 0x8008F220
+area = "race"
+ref = "docs/announcer.md#checkpoints"
 
 [[func]]
 vram = 0x80082894

@@ -10190,12 +10190,12 @@ ref = "docs/functions/rush2_globals.md#rush-2-global-variables"
 
 [[var]]
 vram = 0x8010C020
-name = "race_checkpoint_flag"
-type = "u8"
-desc = "Byte cleared at race setup, set by checkpoint_passed, read by laps-left HUD (low confidence)."
+name = "race_fewest_laps_left"
+type = "s8"
+desc = "The fewest laps any human car has left (race laps 0x8010C0E2 - car +0x7FD), lowered by checkpoint_passed at a human's lap (0x8008F308-0x8008F338) and set at race setup; read by the laps-left HUD. 1 = the leader is on the last lap. Rush 2049's 0x80152014 and California Speed's 0x800F779D are the same count. The recomp's announcer reads it (Laps to Go, California Speed's silent last-lap checkpoint)."
 area = "race"
-status = "inferred"
-ref = "docs/functions/rush2_globals.md#rush-2-global-variables"
+status = "verified"
+ref = "docs/announcer.md#laps-to-go"
 
 [[var]]
 vram = 0x8010C028

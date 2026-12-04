@@ -23,6 +23,8 @@ namespace rush2::car_engines {
     // (pitch from its table, volume from the effects volume 0x800D5774 / 40): the race announcer (src/announcer.cpp)
     // uses it. Replaces the one playing. False without California Speed's ROM or the sound.
     bool play_calspeed_sound(uint8_t* rdram, int id, float pitch);
+    // True while the one-shot sound (play_calspeed_sound's or play_sample's) is still playing.
+    bool one_shot_playing();
     // Plays a mono 16-bit sample once, centered, at its own rate `hz`, at Rush 2's effects volume x `volume`: the
     // PlayStation SF Rush's sounds (src/time_sprint.cpp). `key` names it, so a sample played again isn't copied again.
     // Replaces the one-shot sound playing.

@@ -5,6 +5,7 @@ Names and signatures marked inferred are educated guesses from the code.
 
 | Address | Symbol | Signature | Description | Constants | Status |
 |---|---|---|---|---|---|
+| 80056268 | `sfx_play_80056268` |  | Queues a sound command (ring 0x800EC520, 64 u16, head 0x8016D17C): an id with 0x4000 set goes as id \| 0x8000 (stop, 0x80055E64), else as is (0x80055E30); the audio thread (0x80056FC4) starts effect id < 0x5F (0x800555BC) or stops id & 0x7FFF when 0x8000 is set (0x80055508). |  | verified |
 | 8005629C | `snd_engine_pitch_law_8005629C` | `f32 snd_engine_pitch_law(f32 *pitch, s32 index, s16 slot)` | Engine layer pitch: *pitch = min(slot rpm (0x80168F68[slot]) / base 0x80058198[index], 2.0); 1.0 when the layer's sound 0x80058228[index] is 0x23. index = (voice id - 1) * 2 + layer. Also stores it at 0x800F93E0. | 0x23 = silent engine layer sound; 2.0 = pitch cap | verified |
 | 8005632C | `snd_engine_layer_select_8005632C` | `void snd_engine_layer_select(s32 *rpm_index, s32 *load_index, s16 slot)` | Engine volume table indices: rpm_index = clamp(rpm 0x80168F68[slot] / 1000, 0, 10), load_index = clamp((load 0x80134458[slot] + 80) * 0.025, 0, 12). |  | verified |
 | 800563DC | `engine_sound_stop_800563DC` | `void engine_sound_stop(void)` | Stops both slots' engine layer sounds (0x80055E64 per sound of 0x80058220[id * 2 + layer]), clears 0x801427C0[slot] and 0x80149D44[slot]. |  | verified |

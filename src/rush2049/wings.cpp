@@ -42,6 +42,7 @@
 #include "odometer2049.h"
 #include "stunt2049.h"
 #include "menus2049.h"
+#include "announcer.h"
 
 namespace {
     const std::string config_id = "games";
@@ -52,6 +53,7 @@ namespace {
     const std::string speeds_option_id = "car_speeds";
     const std::string odometer_option_id = "rush2049_odometer";
     const std::string stunt_option_id = "stunt_scoring";
+    const std::string laps_option_id = "rush2049_laps_to_go";
     const std::string menus_option_id = "rush2049_menus";
     const std::string menu_fonts_option_id = "rush2049_menu_fonts";
     const std::string menu_sounds_option_id = "rush2049_menu_sounds";
@@ -264,6 +266,7 @@ namespace {
         wings_config.update_option_disabled(tracks_option_id, disabled);
         wings_config.update_option_disabled(cars_option_id, disabled);
         wings_config.update_option_disabled(odometer_option_id, disabled);
+        wings_config.update_option_disabled(laps_option_id, disabled);
         // The computer cars' choice is among the Rush 2049 cars.
         bool cars_on = std::get<bool>(wings_config.get_option_value(cars_option_id));
         wings_config.update_option_disabled(drones_option_id, disabled || !cars_on);
@@ -595,6 +598,18 @@ void rush2::wings::init_config() {
             rush2::stunt2049::set_scoring(static_cast<rush2::stunt2049::Scoring>(std::get<uint32_t>(cur_value)));
         });
 
+    wings_config.add_bool_option(
+        laps_option_id,
+        "Laps to Go",
+        "Rush 2049's announcer calls out the laps left each time the leading player starts a new lap: \"Final lap!\" "
+        "and \"Two laps to go\" up to seven. Takes effect at once. Requires a Rush 2049 (USA) ROM.",
+        false
+    );
+    wings_config.add_option_change_callback(laps_option_id,
+        [](recomp::config::ConfigValueVariant cur_value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+            rush2::announcer::set_laps_to_go(std::get<bool>(cur_value));
+        });
+
     wings_config.add_enum_option(
         menus_option_id,
         "Rush 2049 Menus",
@@ -670,7 +685,7 @@ void rush2::wings::add_games_section(rush2::ui::OptionsPage* page, std::function
     button->set_flex_shrink(0.0f);  // Beside a long title in a narrow column, the title wraps instead.
     button->add_pressed_callback(select_rom);
     for (const std::string& id : { enabled_option_id, source_option_id, wings_option_id, tracks_option_id, cars_option_id, drones_option_id,
-                                    speeds_option_id, odometer_option_id, stunt_option_id }) {
+                                    speeds_option_id, odometer_option_id, stunt_option_id, laps_option_id }) {
         page->add_option(wings_config, id);
     }
     refresh = [note = heading.note, shown = rom_status_text()]() mutable {

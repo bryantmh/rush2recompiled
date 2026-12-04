@@ -602,7 +602,7 @@ namespace {
         { 0x8010C034, 4, "race_time_accum" },
         { 0x8010C0E4, 4, "physics_dt_scale" },
         { 0x80111934, 2, "physics_substep_count" },
-        { 0x8010C020, 1, "race_checkpoint_flag" },
+        { 0x8010C020, 1, "race_fewest_laps_left" },
         { 0x8010C038, 4, "race_checkpoint_word" },
         { 0x8010C052, 1, "race_gate_flag" },
         { 0x8010C05E, 1, "race_checkpoint_byte" },
