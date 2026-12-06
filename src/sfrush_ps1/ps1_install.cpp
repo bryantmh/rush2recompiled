@@ -18,6 +18,7 @@
 #include "elements/ui_button.h"
 #include "elements/ui_label.h"
 
+#include "ios_platform.h"
 #include "sfrush_ps1.h"
 #include "car_mods.h"
 #include "fancy_ufo.h"
@@ -268,6 +269,11 @@ namespace {
         if (!chosen.empty() && ps1::is_disc(chosen)) return chosen;
         Installed have = installed();
         if (!have.disc.empty() && ps1::is_disc(have.disc)) return have.disc;
+        // iOS: the disc copied into the app's Documents (SFRUSH_PS1_DISC, set by src/ios/ios_roms.cpp).
+#if RUSH2_IOS
+        const char* env = std::getenv("SFRUSH_PS1_DISC");
+        if (env != nullptr && *env && ps1::is_disc(std::filesystem::u8path(env))) return std::filesystem::u8path(env);
+#endif
         return {};
     }
 
@@ -335,6 +341,10 @@ void ps1::add_games_section(rush2::ui::OptionsPage* page, std::function<void()>&
             start(path);
         });
     });
+    // iOS: no file browser to pick with. The file is dropped in the app's Documents from Finder and found at start (src/ios/ios_roms.cpp).
+#if RUSH2_IOS
+    select->set_enabled(false);
+#endif
     Button* build = context.create_element<Button>(row, "Build and Install", ButtonStyle::Secondary);
     build->add_pressed_callback([]() {
         std::filesystem::path disc = disc_path();
@@ -345,6 +355,10 @@ void ps1::add_games_section(rush2::ui::OptionsPage* page, std::function<void()>&
         }
         start(disc);
     });
+    // iOS: the mods are built at start from the ROMs dropped in Documents (src/ios/ios_roms.cpp), never by hand.
+#if RUSH2_IOS
+    build->set_enabled(false);
+#endif
     page->add_option(rush2::wings::games_config(), night_option_id);
     rush2::fancy_ufo::add_option(page);
     refresh =[note = heading.note, seen = generation.load()]() mutable {
@@ -376,11 +390,18 @@ void ps1::refresh_now() {
     Installed have = installed();
     // Test aid: RUSH2_TEST_PS1_INSTALL=<disc> builds and installs from that disc at launch.
     const char* test = std::getenv("RUSH2_TEST_PS1_INSTALL");
-    std::filesystem::path disc = test && *test ? std::filesystem::u8path(test) : have.rtz && !have.key.empty() ? disc_path()
-                                                                                                               : std::filesystem::path();
+    // iOS: a disc is in Documents and the mod isn't installed yet (RUSH2_AUTO_INSTALL_MODS, src/ios/ios_roms.cpp): installed now.
+    bool first_install = false;
+#if RUSH2_IOS
+    const char* auto_install = std::getenv("RUSH2_AUTO_INSTALL_MODS");
+    first_install = auto_install && *auto_install == '1' && !have.rtz;
+#endif
+    bool fresh = (test && *test) || first_install;
+    std::filesystem::path disc = test && *test ? std::filesystem::u8path(test)
+                                 : (have.rtz && !have.key.empty()) || first_install ? disc_path() : std::filesystem::path();
     if (disc.empty() || !is_disc(disc)) return;
     while (busy.exchange(true)) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    run(disc, !(test && *test));
+    run(disc, !fresh);
     busy = false;
     generation++;
 }

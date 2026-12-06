@@ -23,6 +23,7 @@
 #include "data_files.h"
 #include "npc_cars.h"
 #include "online.h"
+#include "ios_platform.h"
 #include "options_page.h"
 #include "wings_internal.h"
 #include "track1.h"
@@ -548,18 +549,24 @@ namespace {
                         add_cell(context, net, "Can't be reached", 0.0f, theme::color::WarningL);
                         break;
                     case online::RouterPort::Closed:
+#if RUSH2_IOS
+                        // Never opened on iOS (online_upnp.cpp), and only players over the internet need it.
+                        add_cell(context, net, "Forward the port by hand", 0.0f, theme::color::TextDim);
+#else
                         add_cell(context, net, "Port closed", 0.0f, theme::color::WarningL);
+#endif
                         break;
                     case online::RouterPort::None: break;
                 }
                 // What to do about it, where a controller player can read it too.
+                constexpr const char* this_machine = RUSH2_IOS ? "this device" : "this computer";
                 online::RouterPort rp = online::router_port();
                 if (rp == online::RouterPort::Closed || rp == online::RouterPort::Unreachable) {
                     Element* fix = make_row(context, invite_box, router);
                     add_cell(context, fix, "", 160.0f);
                     add_cell(context, fix, rp == online::RouterPort::Closed ?
                         "To host over the internet, forward UDP port " + std::to_string(port) + " to " +
-                        (addresses.empty() ? std::string("this computer") : addresses) + " on your router." :
+                        (addresses.empty() ? std::string(this_machine) : addresses) + " on your router." :
                         "Your router is behind another network: players on the internet can't join. Another player "
                         "can host instead.", 0.0f, theme::color::TextDim);
                 }

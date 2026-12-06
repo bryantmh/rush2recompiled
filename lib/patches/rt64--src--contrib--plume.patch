@@ -1,0 +1,183 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0789c20..eb4549c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -61,9 +61,13 @@ if(APPLE)
+     list(APPEND PLUME_SOURCES
+         plume_metal.cpp
+         plume_metal.h
+-        plume_apple.mm
+         plume_apple.h
+     )
++    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++        list(APPEND PLUME_SOURCES plume_ios.mm)
++    else()
++        list(APPEND PLUME_SOURCES plume_apple.mm)
++    endif()
+ elseif(WIN32)
+     list(APPEND PLUME_SOURCES
+         plume_d3d12.cpp
+diff --git a/plume_ios.mm b/plume_ios.mm
+new file mode 100644
+index 0000000..fd5dd5a
+--- /dev/null
++++ b/plume_ios.mm
+@@ -0,0 +1,99 @@
++//
++// plume
++//
++// iOS counterpart of plume_apple.mm: the window handle is the SDL Metal view's CAMetalLayer,
++// sizes are in pixels (bounds times the screen's native scale) and there is no IOKit, so the vendor is always Apple
++// (plume_metal.cpp only calls getRenderDeviceVendor for non-Apple GPUs).
++//
++
++#include "plume_apple.h"
++
++#import <UIKit/UIKit.h>
++#import <Foundation/Foundation.h>
++#import <QuartzCore/CAMetalLayer.h>
++
++namespace plume {
++    RenderDeviceVendor getRenderDeviceVendor(uint64_t) {
++        return RenderDeviceVendor::UNKNOWN;
++    }
++
++    static void readWindow(void *handle, CocoaWindowAttributes &attrs, int &refreshRate) {
++        // The handle is the CAMetalLayer of SDL's Metal view (sdl2-compat doesn't fill SDL_SysWMinfo's uikit.window, and
++        // the view pointer SDL returns isn't kept alive for us); the layer's delegate is its UIView.
++        CALayer *layer = (__bridge CALayer *)handle;
++        UIView *view = [layer.delegate isKindOfClass:UIView.class] ? (UIView *)layer.delegate : nil;
++        UIScreen *screen = view.window.screen ? view.window.screen : UIScreen.mainScreen;
++        CGRect bounds = view ? view.bounds : layer.bounds;
++        CGFloat scale = screen.nativeScale;
++        attrs.x = (int)round(bounds.origin.x);
++        attrs.y = (int)round(bounds.origin.y);
++        attrs.width = (int)round(bounds.size.width * scale);
++        attrs.height = (int)round(bounds.size.height * scale);
++        // 120 on a ProMotion iPhone or iPad, 60 on the others (and on a ProMotion one in Low Power Mode). An iPhone app
++        // gets past 60 only with CADisableMinimumFrameDurationOnPhone in its Info.plist, which this app sets.
++        refreshRate = (int)screen.maximumFramesPerSecond;
++    }
++
++    CocoaWindow::CocoaWindow(void *window) : windowHandle(window), cachedRefreshRate(0) {
++        cachedAttributes = {0, 0, 0, 0};
++        updateWindowAttributesInternal(true);
++        updateRefreshRateInternal(true);
++    }
++
++    CocoaWindow::~CocoaWindow() {}
++
++    void CocoaWindow::updateWindowAttributesInternal(bool forceSync) {
++        auto block = ^{
++            CocoaWindowAttributes attrs;
++            int rate;
++            readWindow(windowHandle, attrs, rate);
++            std::lock_guard<std::mutex> lock(attributesMutex);
++            cachedAttributes = attrs;
++        };
++        if ([NSThread isMainThread]) block();
++        else if (forceSync) dispatch_sync(dispatch_get_main_queue(), block);
++        else dispatch_async(dispatch_get_main_queue(), block);
++    }
++
++    void CocoaWindow::updateRefreshRateInternal(bool forceSync) {
++        auto block = ^{
++            CocoaWindowAttributes attrs;
++            int rate;
++            readWindow(windowHandle, attrs, rate);
++            cachedRefreshRate.store(rate);
++        };
++        if ([NSThread isMainThread]) block();
++        else if (forceSync) dispatch_sync(dispatch_get_main_queue(), block);
++        else dispatch_async(dispatch_get_main_queue(), block);
++    }
++
++    void CocoaWindow::getWindowAttributes(CocoaWindowAttributes *attributes) const {
++        if ([NSThread isMainThread]) const_cast<CocoaWindow *>(this)->updateWindowAttributesInternal(true);
++        else const_cast<CocoaWindow *>(this)->updateWindowAttributesInternal(false);
++        {
++            std::lock_guard<std::mutex> lock(attributesMutex);
++            *attributes = cachedAttributes;
++        }
++        // The size is the layer's drawable size, read here on the calling thread. SDL's Metal view sets it to its bounds
++        // times its scale each time UIKit lays it out (SDL_uikitmetalview.m, updateDrawableSize), so it's the size the
++        // view shows. The cache above is filled by a block queued to the main thread and, read from the present thread,
++        // stayed a whole window change behind: on a foldable, opening it left the swap chain (and the UI, laid out at
++        // the swap chain's size) at the folded size and closing it at the open size.
++        CALayer *layer = (__bridge CALayer *)windowHandle;
++        if ([layer isKindOfClass:CAMetalLayer.class]) {
++            CGSize drawable = ((CAMetalLayer *)layer).drawableSize;
++            if (drawable.width > 0 && drawable.height > 0) {
++                attributes->width = (int)drawable.width;
++                attributes->height = (int)drawable.height;
++            }
++        }
++    }
++
++    int CocoaWindow::getRefreshRate() const {
++        if ([NSThread isMainThread]) const_cast<CocoaWindow *>(this)->updateRefreshRateInternal(true);
++        else const_cast<CocoaWindow *>(this)->updateRefreshRateInternal(false);
++        return cachedRefreshRate.load();
++    }
++
++    void CocoaWindow::toggleFullscreen() {} // iOS apps are always full screen.
++}
+diff --git a/plume_metal.cpp b/plume_metal.cpp
+index 373c87e..1efc88b 100644
+--- a/plume_metal.cpp
++++ b/plume_metal.cpp
+@@ -9,6 +9,7 @@
+ #define CA_PRIVATE_IMPLEMENTATION
+ #define MTL_PRIVATE_IMPLEMENTATION
+ 
++#include <TargetConditionals.h>
+ #include <Foundation/Foundation.hpp>
+ #include <Metal/Metal.hpp>
+ #include <QuartzCore/QuartzCore.hpp>
+@@ -2000,6 +2001,21 @@ namespace plume {
+         }
+ 
+         const CGSize drawableSize = CGSizeMake(width, height);
++#if TARGET_OS_IOS
++        if (const CGSize current = layer->drawableSize(); !CGSizeEqualToSize(current, drawableSize)) {
++            layer->setDrawableSize(drawableSize);
++        }
++
++        // Rush 2 recomp, iOS only: the drawables' size follows even when the layer already has it. On iOS SDL's Metal
++        // view sets the layer's drawable size itself as UIKit lays it out, so it often matches by the time this runs:
++        // the sizes were left at the old window's, and everything sized from them (the UI) kept the size from before
++        // a foldable was opened or closed.
++        for (uint32_t i = 0; i < MAX_DRAWABLES; i++) {
++            MetalDrawable &drawable = drawables[i];
++            drawable.desc.width = width;
++            drawable.desc.height = height;
++        }
++#else
+         if (const CGSize current = layer->drawableSize(); !CGSizeEqualToSize(current, drawableSize)) {
+             layer->setDrawableSize(drawableSize);
+ 
+@@ -2009,6 +2025,7 @@ namespace plume {
+                 drawable.desc.height = height;
+             }
+         }
++#endif
+ 
+         return true;
+     }
+@@ -3796,9 +3813,16 @@ namespace plume {
+ 
+         const std::string deviceName(mtl->name()->utf8String());
+         description.name = deviceName;
++#if TARGET_OS_IOS
++        // iOS: MTLDevice has no location or registryID, and the GPU is always Apple's, built in.
++        description.type = RenderDeviceType::INTEGRATED;
++        description.driverVersion = 1; // Unavailable
++        description.vendor = RenderDeviceVendor::APPLE;
++#else
+         description.type = mapDeviceType(mtl->location());
+         description.driverVersion = 1; // Unavailable
+         description.vendor = mtl->supportsFamily(MTL::GPUFamilyApple1) ? RenderDeviceVendor::APPLE : getRenderDeviceVendor(mtl->registryID());
++#endif
+         description.dedicatedVideoMemory = mtl->recommendedMaxWorkingSetSize();
+ 
+         timestampCounterSet = findTimestampCounterSet();

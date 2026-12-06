@@ -34,6 +34,7 @@
 #include "ghost.h"
 #include "game_filter.h"
 #include "touch_controls.h"
+#include "ios_platform.h"
 #include "car2049.h"
 #include "car_probes.h"
 #include "scenery_fill.h"
@@ -163,6 +164,22 @@ static void customize_graphics_options(recomp::config::Config& config) {
     set_option_default<ConfigOptionEnum>(config, options::hr_option, static_cast<uint32_t>(ultramodern::renderer::HUDRatioMode::Full));
 
     // Resolution (Auto) and Framerate (Display) already default to what Rush 2 wants.
+
+#if RUSH2_IOS
+    // A phone gets hot long before it runs out of speed (docs/ios.md, "Heat and battery"): no MSAA. The framerate
+    // follows the screen: 120 on ProMotion, 60 on the others and in Low Power Mode. The Auto resolution limit and the
+    // draw distance are set where those options are added. rush2::ios::migrate_graphics_defaults moves an install
+    // that already saved the old defaults onto these.
+    set_option_default<ConfigOptionEnum>(config, options::msaa_option, static_cast<uint32_t>(ultramodern::renderer::Antialiasing::None));
+    set_option_default<ConfigOptionEnum>(config, options::rr_option, static_cast<uint32_t>(ultramodern::renderer::RefreshRate::Display));
+
+    // Options that change nothing on iOS are hidden (docs/ios.md, "Graphics options on iOS"): the window is always full
+    // screen (create_window in src/main.cpp), and Metal is the only graphics API (Auto picks it too). Their saved
+    // values stay as they were and have no effect.
+    for (const std::string& id : { options::wm_option, options::api_option }) {
+        const_cast<ConfigOption&>(config.get_option(id)).hidden = true;
+    }
+#endif
 }
 
 // Rumble strength and the stick deadzone are per profile in the Controls tab (src/controls_tab.cpp). The frontend's
@@ -239,7 +256,11 @@ static void add_draw_distance_option(recomp::config::Config& config) {
             { DrawDistance::Triple, "Triple", "3x" },
             { DrawDistance::Quadruple, "Quadruple", "4x" },
         },
+#if RUSH2_IOS
+        DrawDistance::OneAndHalf    // Fewer objects to draw (docs/ios.md, "Heat and battery").
+#else
         DrawDistance::Double
+#endif
     );
 
     config.add_option_change_callback(draw_distance_option::id,
@@ -247,6 +268,49 @@ static void add_draw_distance_option(recomp::config::Config& config) {
             rush2::set_draw_distance(draw_distance_option::factor(cur_value));
         });
 }
+
+#if RUSH2_IOS
+// iOS only (docs/ios.md, "Heat and battery"): desktop doesn't have this option.
+namespace auto_resolution_option {
+    const std::string id = "auto_resolution_limit";
+    // Saved by key name (graphics.json). The value is the most Auto multiplies the game's 240 lines by (0 is no limit).
+    enum class Limit : uint32_t { Native, X2, X3, X4 };
+
+    void apply(recomp::config::ConfigValueVariant value) {
+        static const uint32_t multipliers[] = { 0, 2, 3, 4 };
+        RT64::AutoResolutionMaxMultiplier = multipliers[std::min(std::get<uint32_t>(value), 3u)];
+    }
+}
+
+// Auto resolution limit: Auto fills the window's whole height, which on a phone is more pixels than the GPU should be
+// asked for (RT64's AutoResolutionMaxMultiplier, rt64_workload_queue.cpp). Applies at once, so it can be tried in a race.
+static void add_auto_resolution_option(recomp::config::Config& config) {
+    using auto_resolution_option::Limit;
+
+    config.add_enum_option(
+        auto_resolution_option::id,
+        "Auto Resolution Limit",
+        "Sets the most the <recomp-color primary>Auto</recomp-color> resolution draws, so a screen with many pixels "
+        "doesn't make the GPU draw all of them. <recomp-color primary>None</recomp-color> draws as many "
+        "lines as the window has. The others stop at 480, 720 or 960 lines and scale that up to the window, which "
+        "runs cooler and uses less battery. Only used when Resolution is Auto.",
+        {
+            { Limit::Native, "Native", "None" },
+            { Limit::X2, "X2", "480p" },
+            { Limit::X3, "X3", "720p" },
+            { Limit::X4, "X4", "960p" },
+        },
+        Limit::X3
+    );
+
+    config.add_option_change_callback(auto_resolution_option::id,
+        [](recomp::config::ConfigValueVariant cur_value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+            auto_resolution_option::apply(cur_value);
+        });
+    config.add_option_disable_dependency(auto_resolution_option::id, recompui::config::graphics::options::res_option,
+        ultramodern::renderer::Resolution::Original, ultramodern::renderer::Resolution::Original2x);
+}
+#endif
 
 namespace split_option {
     const std::string id = "split_screen";
@@ -1177,6 +1241,9 @@ void rush2::init_config() {
     std::filesystem::path recomp_dir = recomp::get_config_path();
     if (!recomp_dir.empty()) {
         std::filesystem::create_directories(recomp_dir);
+#if RUSH2_IOS
+        rush2::ios::migrate_graphics_defaults(recomp_dir); // Before the settings load (include/ios_platform.h).
+#endif
     }
 
     // Tabs, grouped: settings, then players and their progress, then what changes the game. The frontend's General
@@ -1222,7 +1289,11 @@ void rush2::init_config() {
         });
         namespace graphics = recompui::config::graphics;
         create_ordered_tab(graphics::tab_name, "rush2_graphics", graphics::id, 3, {
-            { "Display", { graphics::options::wm_option, graphics::options::res_option, graphics::options::ds_option, graphics::options::ar_option,
+            { "Display", { graphics::options::wm_option, graphics::options::res_option,
+#if RUSH2_IOS
+                           auto_resolution_option::id,
+#endif
+                           graphics::options::ds_option, graphics::options::ar_option,
                            graphics::options::hr_option, graphics::options::rr_option, graphics::options::rr_manual_value,
                            graphics::options::api_option } },
             { "Quality", { graphics::options::msaa_option, anisotropy_option::id, mipmap_option::id, lod_option::id, draw_distance_option::id, font_option::id }, true },
@@ -1264,6 +1335,9 @@ void rush2::init_config() {
     auto& graphics_config = recompui::config::create_graphics_tab();
     customize_graphics_options(graphics_config);
     add_lod_option(graphics_config);
+#if RUSH2_IOS
+    add_auto_resolution_option(graphics_config);
+#endif
     add_draw_distance_option(graphics_config);
     add_font_option(graphics_config);
     add_mipmap_option(graphics_config);
@@ -1300,6 +1374,9 @@ void rush2::init_config() {
     loaded_graphics_config.update_option_hidden(recompui::config::graphics::options::ds_option,
         std::get<uint32_t>(loaded_graphics_config.get_option_value(recompui::config::graphics::options::res_option)) !=
         static_cast<uint32_t>(ultramodern::renderer::Resolution::Original));
+#if RUSH2_IOS
+    auto_resolution_option::apply(loaded_graphics_config.get_option_value(auto_resolution_option::id));
+#endif
     rush2::set_lod_disabled(static_cast<lod_option::LODMode>(
         std::get<uint32_t>(loaded_graphics_config.get_option_value(lod_option::id))) == lod_option::LODMode::Off);
     rush2::set_draw_distance(draw_distance_option::factor(
@@ -1369,12 +1446,22 @@ void rush2::init_config() {
         recompui::config::get_general_config().get_option_value(circuit_fixed_difficulty_option::id)));
     rush2::input::load_players();
     rush2::controls::load();
+#if RUSH2_IOS
+    rush2::ios::import_extra_roms(recomp::get_config_path()); // Before the Games tab reads its ROMs (include/ios_platform.h).
+#endif
     rush2::wings::load_config();
     rush2::npc_cars::load_config();
     rush2::circuit::load_config();
     rush2::track1::load_config();
     rush2::calspeed::load_config();
     rush2::arcade2049::load_config();
+#if RUSH2_IOS
+    // What the Games tab's status lines say, in the log (the ROMs were imported just above).
+    printf("[iOS] Games tab: SF Rush %s, Rush 2049 %s, California Speed %s\n",
+        rush2::track1::rom_available() ? "ROM found" : "missing",
+        rush2::wings::rom_available() ? "ROM found" : "missing",
+        rush2::calspeed::rom_available() ? "ROM found" : "missing");
+#endif
     rush2::music::load_config();
     rush2::setup::load(fresh_install);
     // Last: the lobby compares the settings of the configs loaded above.

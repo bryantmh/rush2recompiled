@@ -51,3 +51,5 @@ Stutters are unacceptable. If something you add or modify has a large frametime 
 A build is ready for me to test the moment it links: I watch and launch it without waiting for a message. So whatever a change sits behind (environment variables, settings, test switches, dev modes) is switched on in my own setup BEFORE the build starts, never after it, and you say what you switched on. A change I have to enable myself, or that I can't reach on a normal launch, isn't done
 
 Provide evidence of your fix working in the form an ingame screenshot when applicable
+
+iOS port (iPhone/iPad): read docs/ios.md first.

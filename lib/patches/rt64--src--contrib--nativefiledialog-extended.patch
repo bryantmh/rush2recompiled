@@ -1,0 +1,66 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 86873e8..22553af 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -13,6 +13,8 @@ option(NFD_INSTALL "Generate install target for nfd" ${nfd_ROOT_PROJECT})
+ set(nfd_PLATFORM Undefined)
+ if(WIN32)
+   set(nfd_PLATFORM PLATFORM_WIN32)
++elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++  set(nfd_PLATFORM PLATFORM_IOS)
+ elseif(APPLE)
+   set(nfd_PLATFORM PLATFORM_MACOS)
+ elseif(UNIX AND NOT APPLE)
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index f83c583..4d0fa84 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -25,6 +25,10 @@ if(nfd_PLATFORM STREQUAL PLATFORM_LINUX)
+   endif()
+ endif()
+ 
++if(nfd_PLATFORM STREQUAL PLATFORM_IOS)
++  list(APPEND SOURCE_FILES nfd_ios.c)
++endif()
++
+ if(nfd_PLATFORM STREQUAL PLATFORM_MACOS)
+   # For setting the filter list, macOS introduced allowedContentTypes in version 11.0 and deprecated allowedFileTypes in 12.0.
+   # By default (set to ON), NFDe will use allowedContentTypes when targeting macOS >= 11.0.
+diff --git a/src/nfd_ios.c b/src/nfd_ios.c
+new file mode 100644
+index 0000000..396ed79
+--- /dev/null
++++ b/src/nfd_ios.c
+@@ -0,0 +1,32 @@
++/* iOS stub for nativefiledialog-extended: every dialog reports an error. iOS has no AppKit; a real picker needs
++ * UIDocumentPickerViewController (see docs/ios.md). */
++#include "nfd.h"
++#include <stdlib.h>
++
++static const char *g_error = NULL;
++static nfdresult_t unsupported(void) { g_error = "file dialogs are not implemented on iOS"; return NFD_ERROR; }
++
++void NFD_FreePathN(nfdnchar_t *p) { free(p); }
++void NFD_FreePathU8(nfdu8char_t *p) { free(p); }
++nfdresult_t NFD_Init(void) { return NFD_OKAY; }
++void NFD_Quit(void) {}
++nfdresult_t NFD_OpenDialogN(nfdnchar_t **o, const nfdnfilteritem_t *f, nfdfiltersize_t n, const nfdnchar_t *d) { (void)o; (void)f; (void)n; (void)d; return unsupported(); }
++nfdresult_t NFD_OpenDialogU8(nfdu8char_t **o, const nfdu8filteritem_t *f, nfdfiltersize_t n, const nfdu8char_t *d) { (void)o; (void)f; (void)n; (void)d; return unsupported(); }
++nfdresult_t NFD_OpenDialogMultipleN(const nfdpathset_t **o, const nfdnfilteritem_t *f, nfdfiltersize_t n, const nfdnchar_t *d) { (void)o; (void)f; (void)n; (void)d; return unsupported(); }
++nfdresult_t NFD_OpenDialogMultipleU8(const nfdpathset_t **o, const nfdu8filteritem_t *f, nfdfiltersize_t n, const nfdu8char_t *d) { (void)o; (void)f; (void)n; (void)d; return unsupported(); }
++nfdresult_t NFD_SaveDialogN(nfdnchar_t **o, const nfdnfilteritem_t *f, nfdfiltersize_t n, const nfdnchar_t *d, const nfdnchar_t *name) { (void)o; (void)f; (void)n; (void)d; (void)name; return unsupported(); }
++nfdresult_t NFD_SaveDialogU8(nfdu8char_t **o, const nfdu8filteritem_t *f, nfdfiltersize_t n, const nfdu8char_t *d, const nfdu8char_t *name) { (void)o; (void)f; (void)n; (void)d; (void)name; return unsupported(); }
++nfdresult_t NFD_PickFolderN(nfdnchar_t **o, const nfdnchar_t *d) { (void)o; (void)d; return unsupported(); }
++nfdresult_t NFD_PickFolderU8(nfdu8char_t **o, const nfdu8char_t *d) { (void)o; (void)d; return unsupported(); }
++const char *NFD_GetError(void) { return g_error; }
++void NFD_ClearError(void) { g_error = NULL; }
++nfdresult_t NFD_PathSet_GetCount(const nfdpathset_t *s, nfdpathsetsize_t *c) { (void)s; (void)c; return unsupported(); }
++nfdresult_t NFD_PathSet_GetPathN(const nfdpathset_t *s, nfdpathsetsize_t i, nfdnchar_t **o) { (void)s; (void)i; (void)o; return unsupported(); }
++nfdresult_t NFD_PathSet_GetPathU8(const nfdpathset_t *s, nfdpathsetsize_t i, nfdu8char_t **o) { (void)s; (void)i; (void)o; return unsupported(); }
++void NFD_PathSet_FreePathN(const nfdnchar_t *p) { free((void *)p); }
++void NFD_PathSet_FreePathU8(const nfdu8char_t *p) { free((void *)p); }
++nfdresult_t NFD_PathSet_GetEnum(const nfdpathset_t *s, nfdpathsetenum_t *e) { (void)s; (void)e; return unsupported(); }
++void NFD_PathSet_FreeEnum(nfdpathsetenum_t *e) { (void)e; }
++nfdresult_t NFD_PathSet_EnumNextN(nfdpathsetenum_t *e, nfdnchar_t **o) { (void)e; (void)o; return unsupported(); }
++nfdresult_t NFD_PathSet_EnumNextU8(nfdpathsetenum_t *e, nfdu8char_t **o) { (void)e; (void)o; return unsupported(); }
++void NFD_PathSet_Free(const nfdpathset_t *s) { (void)s; }

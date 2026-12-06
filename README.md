@@ -183,6 +183,14 @@ Build a track in Blender, mark its surfaces, finish line and checkpoints by obje
 
 Move, resize or hide any part of the race HUD, separately for each split screen layout and race mode, with the HUD editor. It needs Python and a build of the HUD previewer (see [docs/hud_layout.md](docs/hud_layout.md#hud-editor)). Run `python tools/hud_preview/editor.py --mods <your mods folder>`, open the address it prints, and press Save as Mod when you're done. Turn the mod on in the Mods menu; the game picks up new saves within a couple of seconds.
 
+## iPhone and iPad (experimental)
+
+There's no download for iOS. You build the app yourself on a Mac with Xcode and a free Apple Account, from your own
+Rush 2 ROM, and install it on your own iPhone or iPad; the build puts the ROM inside the app. The other games are
+added afterwards by copying their files into the app from the Mac. Rendering on iOS is still being tested. The
+step-by-step guide (what to install on the Mac, building, signing, adding the other games) is
+[docs/ios.md](docs/ios.md).
+
 ## Credits
 
 Built with [N64Recomp](https://github.com/N64Recomp/N64Recomp), [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime), [RecompFrontend](https://github.com/N64Recomp/RecompFrontend) and the [RT64](https://github.com/rt64/rt64) renderer. Texture upscaling uses [hqx](https://github.com/grom358/hqx) (LGPL 2.1, in `lib/hqx`). Big thanks to everyone behind those projects.

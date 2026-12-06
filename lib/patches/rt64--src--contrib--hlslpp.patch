@@ -1,0 +1,17 @@
+diff --git a/include/hlsl++/platforms/scalar.h b/include/hlsl++/platforms/scalar.h
+index f2db5ee..56b22e2 100644
+--- a/include/hlsl++/platforms/scalar.h
++++ b/include/hlsl++/platforms/scalar.h
+@@ -1,6 +1,12 @@
+ #pragma once
+ 
+ #include <math.h>
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if TARGET_OS_IOS
++#include <stdlib.h> // labs: the iOS SDK's math.h doesn't bring it in
++#endif
++#endif
+ #include <stdint.h>
+ 
+ namespace hlslpp

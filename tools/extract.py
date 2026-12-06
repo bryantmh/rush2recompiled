@@ -1,12 +1,12 @@
 """Prepare Rush 2 (USA) ROM images for recompilation.
 
-Outputs (next to the repo root):
+Outputs (in the repo root, or the output folder given):
   rush2.us.z64         - big-endian copy of the input ROM
   rush2.us.recomp.z64  - the same ROM with the deflate-compressed code segments
                          appended uncompressed at fake ROM addresses, so N64Recomp
                          can read their instructions.
 
-Usage: py tools/extract.py "Rush 2 - Extreme Racing.n64"
+Usage: py tools/extract.py "Rush 2 - Extreme Racing.n64" [output folder, default the repo root]
 """
 import hashlib
 import sys
@@ -51,21 +51,23 @@ def inflate_at(rom: bytes, offset: int) -> bytes:
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
     rom = to_big_endian(Path(sys.argv[1]).read_bytes())
+    out_dir = Path(sys.argv[2]) if len(sys.argv) == 3 else ROOT
+    out_dir.mkdir(parents=True, exist_ok=True)
     sha1 = hashlib.sha1(rom).hexdigest()
     if sha1 != EXPECTED_SHA1:
         raise SystemExit(f"Unexpected ROM (sha1 {sha1}); expected Rush 2 USA {EXPECTED_SHA1}")
-    (ROOT / "rush2.us.z64").write_bytes(rom)
+    (out_dir / "rush2.us.z64").write_bytes(rom)
 
     recomp_rom = bytearray(rom) + bytes(RECOMP_ROM_SIZE - len(rom))
     for name, src, dst in CODE_SEGMENTS:
         seg = inflate_at(rom, src)
         recomp_rom[dst:dst + len(seg)] = seg
         print(f"{name}: rom 0x{src:X} -> 0x{len(seg):X} bytes at fake rom 0x{dst:X}")
-    (ROOT / "rush2.us.recomp.z64").write_bytes(recomp_rom)
-    print("Wrote rush2.us.z64 and rush2.us.recomp.z64")
+    (out_dir / "rush2.us.recomp.z64").write_bytes(recomp_rom)
+    print(f"Wrote rush2.us.z64 and rush2.us.recomp.z64 in {out_dir}")
 
 
 if __name__ == "__main__":

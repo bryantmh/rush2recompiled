@@ -1,8 +1,54 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 79dfc38..448c9b3 100644
+index 79dfc38..17c11a6 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -504,6 +504,8 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
+@@ -69,6 +69,23 @@ set(ZSTD_LEGACY_SUPPORT OFF)
+ set(ZSTD_BUILD_STATIC ON)
+ set(ZSTD_BUILD_SHARED OFF)
+ 
++# The Metal compiler's SDK and target: the iOS simulator or device when cross compiling for iOS.
++if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    if (CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
++        set(METAL_SDK iphonesimulator CACHE INTERNAL "")
++    else()
++        set(METAL_SDK iphoneos CACHE INTERNAL "")
++    endif()
++    if (METAL_SDK STREQUAL "iphonesimulator")
++        set(METAL_TARGET_FLAGS -std=metal3.0 -target air64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}-simulator CACHE INTERNAL "")
++    else()
++        set(METAL_TARGET_FLAGS -std=metal3.0 -target air64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET} CACHE INTERNAL "")
++    endif()
++else()
++    set(METAL_SDK macosx CACHE INTERNAL "")
++    set(METAL_TARGET_FLAGS "" CACHE INTERNAL "")
++endif()
++
+ add_subdirectory(src/tools/file_to_c)
+ add_subdirectory(src/contrib/re-spirv)
+ add_subdirectory(src/contrib/nativefiledialog-extended)
+@@ -143,10 +160,10 @@ function(build_shader_msl_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
+             COMMAND spirv_cross_msl ${OUTNAME}.spv ${OUTNAME}.metal
+             DEPENDS ${OUTNAME}.spv spirv_cross_msl)
+     add_custom_command(OUTPUT ${OUTNAME}.ir
+-            COMMAND xcrun -sdk macosx metal -o ${OUTNAME}.ir -c ${OUTNAME}.metal $<$<CONFIG:Debug>:-frecord-sources>
++            COMMAND xcrun -sdk ${METAL_SDK} metal ${METAL_TARGET_FLAGS} -o ${OUTNAME}.ir -c ${OUTNAME}.metal $<$<CONFIG:Debug>:-frecord-sources>
+             DEPENDS ${OUTNAME}.metal)
+     add_custom_command(OUTPUT ${OUTNAME}.metallib
+-            COMMAND xcrun -sdk macosx metallib ${OUTNAME}.ir -o ${OUTNAME}.metallib
++            COMMAND xcrun -sdk ${METAL_SDK} metallib ${OUTNAME}.ir -o ${OUTNAME}.metallib
+             DEPENDS ${OUTNAME}.ir)
+     add_custom_command(OUTPUT ${OUTNAME}.metal.c
+             COMMAND file_to_c ${OUTNAME}.metallib ${TARGET_NAME}BlobMSL ${OUTNAME}.metal.c ${OUTNAME}.metal.h
+@@ -457,7 +474,7 @@ if (APPLE)
+         "${PROJECT_SOURCE_DIR}/src/apple/rt64_apple.mm"
+     )
+     target_include_directories(rt64 PRIVATE "${PROJECT_SOURCE_DIR}/src/contrib/metal-cpp")
+-    target_link_libraries(rt64 "-framework Metal -framework QuartzCore -framework CoreGraphics -framework IOKit")
++    target_link_libraries(rt64 "-framework Metal -framework QuartzCore -framework CoreGraphics $<IF:$<STREQUAL:${CMAKE_SYSTEM_NAME},iOS>,-framework UIKit,-framework IOKit>")
+ endif()
+ 
+ # Add any Windows-specific source files and libraries
+@@ -504,6 +521,8 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
  build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING")
  build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
  build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING")
@@ -11,7 +57,7 @@ index 79dfc38..448c9b3 100644
  build_vertex_shader( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSDynamic.hlsl" "-D DYNAMIC_RENDER_PARAMS")
  build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstant.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS")
  build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
-@@ -531,6 +533,7 @@ build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
+@@ -531,6 +550,7 @@ build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
  build_compute_shader(rt64 "src/shaders/RSPProcessCS.hlsl")
  build_compute_shader(rt64 "src/shaders/RSPWorldCS.hlsl")
  build_compute_shader(rt64 "src/shaders/RSPSmoothNormalCS.hlsl")
@@ -19,7 +65,7 @@ index 79dfc38..448c9b3 100644
  build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl")
  build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl" "src/shaders/RSPVertexTestZCSMS.hlsl" "-D MULTISAMPLING")
  build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl")
-@@ -550,7 +553,25 @@ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/Video
+@@ -550,7 +570,25 @@ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/Video
  build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSPixel.hlsl" "-D PIXEL_ANTIALIASING")
  build_vertex_shader( rt64 "src/shaders/FullScreenVS.hlsl")
  build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
@@ -152,16 +198,31 @@ index d387090..1bcdb04 100644
 +    )
 +
  #endif // RT64_EXTENDED_GBI
+diff --git a/src/apple/rt64_apple.mm b/src/apple/rt64_apple.mm
+index 2de90b9..4e3c1fd 100644
+--- a/src/apple/rt64_apple.mm
++++ b/src/apple/rt64_apple.mm
+@@ -1,6 +1,9 @@
+ #include "rt64_apple.h"
+ 
++#include <TargetConditionals.h>
++#if !TARGET_OS_IOS
+ #import <AppKit/AppKit.h>
++#endif
+ #import <Foundation/Foundation.h>
+ 
+ const char* GetHomeDirectory() {
 diff --git a/src/common/rt64_enhancement_configuration.cpp b/src/common/rt64_enhancement_configuration.cpp
-index 1194a96..1e58daa 100644
+index 1194a96..b2579a7 100644
 --- a/src/common/rt64_enhancement_configuration.cpp
 +++ b/src/common/rt64_enhancement_configuration.cpp
-@@ -5,6 +5,13 @@
+@@ -5,6 +5,14 @@
  #include "rt64_enhancement_configuration.h"
  
  namespace RT64 {
 +    std::atomic<bool> GeneratedMipmapsEnabled = false;
 +    std::atomic<uint32_t> GeneratedMipmapsAnisotropy = 0;
++    std::atomic<uint32_t> AutoResolutionMaxMultiplier = 0;
 +    std::atomic<float> AmbientOcclusionStrength = 0.0f;
 +    std::atomic<float> CarReflectionStrength = 0.5f;
 +    std::atomic<float> CarReflectionBlur = 0.0f;
@@ -171,10 +232,10 @@ index 1194a96..1e58daa 100644
      
      EnhancementConfiguration::EnhancementConfiguration() {
 diff --git a/src/common/rt64_enhancement_configuration.h b/src/common/rt64_enhancement_configuration.h
-index 9ac8087..ea7e4db 100644
+index 9ac8087..9727e58 100644
 --- a/src/common/rt64_enhancement_configuration.h
 +++ b/src/common/rt64_enhancement_configuration.h
-@@ -4,9 +4,33 @@
+@@ -4,9 +4,38 @@
  
  #pragma once
  
@@ -189,6 +250,11 @@ index 9ac8087..ea7e4db 100644
 +
 +    // Set by the host application. The most anisotropy those mipmaps are filtered with, as its log2: 0 (none) to 4 (16x).
 +    extern std::atomic<uint32_t> GeneratedMipmapsAnisotropy;
++
++    // Set by the host application. The most the Auto resolution multiplies the game's 240 lines by (3 draws 720 lines),
++    // so a screen with many pixels doesn't make the GPU draw all of them. 0 has no limit (the window's whole height).
++    // Only read on iOS (rt64_workload_queue.cpp).
++    extern std::atomic<uint32_t> AutoResolutionMaxMultiplier;
 +
 +    // Set by the host application. How dark screen space ambient occlusion makes enclosed corners of the 3D scene, 0 (off,
 +    // the console's behavior) to 1 (AmbientOcclusionPS.hlsl).
@@ -499,6 +565,41 @@ index 4857f22..5646b55 100644
      });
  
      NLOHMANN_JSON_SERIALIZE_ENUM(UserConfiguration::InternalColorFormat, {
+diff --git a/src/common/rt64_user_paths.cpp b/src/common/rt64_user_paths.cpp
+index f38d8eb..0d8ca8b 100644
+--- a/src/common/rt64_user_paths.cpp
++++ b/src/common/rt64_user_paths.cpp
+@@ -2,6 +2,9 @@
+ // RT64
+ //
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
+ #include "rt64_user_paths.h"
+ 
+ #if defined(__linux__)
+@@ -42,6 +45,12 @@ namespace RT64 {
+ #       endif
+         }
+ 
++#       if defined(__APPLE__) && TARGET_OS_IOS
++        if (homeDir != nullptr) {
++            // iOS: the container's root isn't writable; the app's data goes under Library/Application Support.
++            resultPath = std::filesystem::path{ homeDir } / "Library" / "Application Support" / appId;
++        }
++#       else
+         if (homeDir != nullptr) {
+             // Prefer to store in the .config directory if it exists. Use the home directory otherwise.
+             const std::string appDirName = std::string(".") + std::string(appId.c_str());
+@@ -54,6 +63,7 @@ namespace RT64 {
+                 resultPath = homePath / appDirName;
+             }
+         }
++#       endif
+ #   endif
+ 
+         return resultPath;
 diff --git a/src/gbi/rt64_gbi_extended.cpp b/src/gbi/rt64_gbi_extended.cpp
 index 20c0d4d..82927a8 100644
 --- a/src/gbi/rt64_gbi_extended.cpp
@@ -1452,10 +1553,18 @@ index 7a8c13b..c1aaabd 100644
          GameConfiguration gameConfig;
          uint32_t displayListAddress;
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
-index 5a331aa..ba91669 100644
+index 5a331aa..e666bb8 100644
 --- a/src/hle/rt64_workload_queue.cpp
 +++ b/src/hle/rt64_workload_queue.cpp
-@@ -7,10 +7,14 @@
+@@ -4,13 +4,22 @@
+ 
+ #include "rt64_workload_queue.h"
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
++#include "common/rt64_enhancement_configuration.h"
  #include "common/rt64_thread.h"
  
  #include "rt64_present_queue.h"
@@ -1470,7 +1579,7 @@ index 5a331aa..ba91669 100644
      // WorkloadQueue
  
      WorkloadQueue::WorkloadQueue() {
-@@ -32,6 +36,23 @@ namespace RT64 {
+@@ -32,6 +41,23 @@ namespace RT64 {
              delete idleThread;
          }
  
@@ -1494,7 +1603,7 @@ index 5a331aa..ba91669 100644
          workloadIdCondition.notify_all();
      }
  
-@@ -49,6 +70,7 @@ namespace RT64 {
+@@ -49,6 +75,7 @@ namespace RT64 {
  
      void WorkloadQueue::advanceToNextWorkload() {
          int nextWriteCursor = (writeCursor + 1) % workloads.size();
@@ -1502,7 +1611,7 @@ index 5a331aa..ba91669 100644
  
          // Stall the thread until the barrier is lifted if we're trying to write on a workload being used by the GPU.
          bool waitForBarrier;
-@@ -102,16 +124,43 @@ namespace RT64 {
+@@ -102,16 +129,43 @@ namespace RT64 {
          vertexProcessor = std::make_unique<VertexProcessor>(ext.device);
          framebufferRenderer = std::make_unique<FramebufferRenderer>(ext.workloadGraphicsWorker, true, ext.createdGraphicsAPI, ext.shaderLibrary);
          renderFramebufferManager = std::make_unique<RenderFramebufferManager>(ext.device);
@@ -1547,7 +1656,20 @@ index 5a331aa..ba91669 100644
      }
  
      void WorkloadQueue::updateMultisampling() {
-@@ -214,8 +263,10 @@ namespace RT64 {
+@@ -189,6 +243,12 @@ namespace RT64 {
+         case UserConfiguration::Resolution::WindowIntegerScale:
+             if (ext.sharedResources->swapChainHeight > 0) {
+                 resolutionMultiplier = std::max(float((ext.sharedResources->swapChainHeight + referenceHeight - 1) / referenceHeight), 1.0f);
++#if defined(__APPLE__) && TARGET_OS_IOS
++                // Rush 2 recomp, iOS only: the host's limit on how far Auto goes (EnhancementConfiguration, 0 is none).
++                if (const uint32_t maxMultiplier = AutoResolutionMaxMultiplier; maxMultiplier > 0) {
++                    resolutionMultiplier = std::min(resolutionMultiplier, float(maxMultiplier));
++                }
++#endif
+             }
+             else {
+                 resolutionMultiplier = 1.0f;
+@@ -214,8 +274,10 @@ namespace RT64 {
  
          // Find the target refresh rate from the configuration.
          const auto refreshRate = ext.sharedResources->userConfig.refreshRate;
@@ -1558,7 +1680,7 @@ index 5a331aa..ba91669 100644
              workloadConfig.targetRate = ext.sharedResources->swapChainRate;
              break;
          case UserConfiguration::RefreshRate::Manual:
-@@ -699,7 +750,11 @@ namespace RT64 {
+@@ -699,7 +761,11 @@ namespace RT64 {
  
              workerMutex.lock();
              ext.workloadGraphicsWorker->commandList->begin();
@@ -1571,7 +1693,7 @@ index 5a331aa..ba91669 100644
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
              framebufferRenderer->endFramebuffers(ext.workloadGraphicsWorker, &workload.drawBuffers, &workload.outputBuffers, workloadConfig.raytracingEnabled);
              framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
-@@ -838,19 +893,125 @@ namespace RT64 {
+@@ -838,19 +904,125 @@ namespace RT64 {
              }
  
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 1);
@@ -1669,14 +1791,14 @@ index 5a331aa..ba91669 100644
 +
 +                        occlusionSum[0] = 0.0;
 +                        occlusionSum[1] = 0.0;
-+
+ 
+-            // Indicate to the texture cache it's safe to delete the textures if no locks are active.
+-            ext.textureCache->decrementLock();
 +                        gpuCount = 0;
 +                        lightCount = 0;
 +                    }
 +                }
- 
--            // Indicate to the texture cache it's safe to delete the textures if no locks are active.
--            ext.textureCache->decrementLock();
++
 +                // Indicate to the texture cache it's safe to delete the textures if no locks are active.
 +                ext.textureCache->decrementLock();
 +            };
@@ -1705,7 +1827,7 @@ index 5a331aa..ba91669 100644
          }
  
          if ((overrideTarget != nullptr) && !usingMSAA) {
-@@ -888,6 +1049,16 @@ namespace RT64 {
+@@ -888,6 +1060,16 @@ namespace RT64 {
          uint32_t displayRateForTicks = 0;
          int processCursor = -1;
          bool frameReduction = false;
@@ -1722,7 +1844,7 @@ index 5a331aa..ba91669 100644
          while (threadsRunning) {
              {
                  std::unique_lock<std::mutex> cursorLock(cursorMutex);
-@@ -997,9 +1168,47 @@ namespace RT64 {
+@@ -997,9 +1179,47 @@ namespace RT64 {
                      }
                  }
  
@@ -1771,7 +1893,7 @@ index 5a331aa..ba91669 100644
                      logicalTicks += workloadConfig.targetRate;
                      displayFrames = uint32_t((logicalTicks - displayTicks) / workload.viOriginalRate);
                      deltaTimeMs = 1.0f / float(workloadConfig.targetRate);
-@@ -1040,6 +1249,7 @@ namespace RT64 {
+@@ -1040,6 +1260,7 @@ namespace RT64 {
                  curFrameCounters.skipped = false;
                  curFrameCounters.presented = 0;
                  curFrameCounters.available = 0;
@@ -1779,7 +1901,7 @@ index 5a331aa..ba91669 100644
                  curFrameCounters.count = displayFrames;
  
                  // Create as many render targets as required to store the interpolated targets.
-@@ -1064,9 +1274,10 @@ namespace RT64 {
+@@ -1064,9 +1285,10 @@ namespace RT64 {
                  uint32_t targetIndex = 0;
                  uint32_t framesRendered = 0;
                  int64_t renderTimeTotalMicro = 0;
@@ -1791,7 +1913,7 @@ index 5a331aa..ba91669 100644
                          const int64_t currentTimeMicro = workloadTimer.elapsedMicroseconds() - setupTimeMicro;
                          const int64_t expectedTimeMicro = frame * maxTimePerFrameMicro;
                          const int64_t measuredFrameMicro = renderTimeTotalMicro / framesRendered;
-@@ -1079,11 +1290,81 @@ namespace RT64 {
+@@ -1079,11 +1301,81 @@ namespace RT64 {
  
                      RenderTarget *overrideTarget = nullptr;
                      uint32_t overrideModifier = 0;
@@ -1874,7 +1996,7 @@ index 5a331aa..ba91669 100644
                          // Override the render target.
                          if (usingMSAA || (frame > 0)) {
                              overrideTarget = interpolatedTargets[targetIndex].get();
-@@ -1116,6 +1397,57 @@ namespace RT64 {
+@@ -1116,6 +1408,57 @@ namespace RT64 {
                          ext.workloadExtrasUploader->submit(ext.workloadGraphicsWorker, { extrasUpload });
                      }
  
@@ -1932,7 +2054,7 @@ index 5a331aa..ba91669 100644
                      int64_t renderTimeMicro = workloadTimer.elapsedMicroseconds();
                      threadRenderFrame(curFrame, prevFrame, workloadConfig, workload.debuggerRenderer, workload.debuggerCamera, curFrameWeight, prevFrameWeight, deltaTimeMs,
                          interpolationTargetKey, interpolationTargetFbPairIndex, overrideTarget, overrideModifier, velocityUploaderUsed, uploadExtras, tileInterpolationUsed, lookAtInterpolationUsed);
-@@ -1123,16 +1455,23 @@ namespace RT64 {
+@@ -1123,16 +1466,23 @@ namespace RT64 {
                      // Add total time the frame took to render.
                      renderTimeTotalMicro += workloadTimer.elapsedMicroseconds() - renderTimeMicro;
  
@@ -1959,7 +2081,7 @@ index 5a331aa..ba91669 100644
                          }
  
                          {
-@@ -1150,8 +1489,22 @@ namespace RT64 {
+@@ -1150,8 +1500,22 @@ namespace RT64 {
                      }
  
                      framesRendered++;
@@ -1982,7 +2104,7 @@ index 5a331aa..ba91669 100644
                  // Set the skipped parameter on the frame counter if the workload wasn't skipped but some of its frames were.
                  if (skippedFrames && !skipWorkloadNow) {
                      {
-@@ -1176,6 +1529,55 @@ namespace RT64 {
+@@ -1176,6 +1540,55 @@ namespace RT64 {
          }
      }
      
@@ -2038,7 +2160,7 @@ index 5a331aa..ba91669 100644
      void WorkloadQueue::idleThreadLoop() {
          // Beware traveler as you enter the zone of dirty driver hacks. Given N64 games are not exactly a demanding thing to render
          // nowadays for modern GPUs and due to how the plugin's cooperative multiqueue system works, it's sometimes just not possible
-@@ -1196,7 +1598,8 @@ namespace RT64 {
+@@ -1196,7 +1609,8 @@ namespace RT64 {
          Thread::setCurrentThreadName("RT64 Idle");
  
          const ShaderRecord &idle = ext.shaderLibrary->idle;
@@ -2048,7 +2170,7 @@ index 5a331aa..ba91669 100644
          while (threadsRunning) {
              {
                  std::unique_lock<std::mutex> idleLock(idleMutex);
-@@ -1212,8 +1615,8 @@ namespace RT64 {
+@@ -1212,8 +1626,8 @@ namespace RT64 {
                      commandList->setComputePipelineLayout(idle.pipelineLayout.get());
                      commandList->dispatch(1, 1, 1);
                      commandList->end();
@@ -9497,3 +9619,21 @@ index 0000000..0eba2e0
 +#ifdef HLSL_CPU
 +};
 +#endif
+diff --git a/src/tools/spirv_cross_msl/CMakeLists.txt b/src/tools/spirv_cross_msl/CMakeLists.txt
+index 24ad5cd..7cead7a 100644
+--- a/src/tools/spirv_cross_msl/CMakeLists.txt
++++ b/src/tools/spirv_cross_msl/CMakeLists.txt
+@@ -2,10 +2,13 @@ cmake_minimum_required(VERSION 3.20)
+ project(spirv_cross_msl)
+ set(CMAKE_CXX_STANDARD 17)
+ 
++# iOS: keep the outputs in the build tree; <source>/build is the repository root's build/ when RT64 is a subproject.
++if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+ set(CMAKE_BINARY_DIR ${CMAKE_SOURCE_DIR}/build)
+ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
++endif()
+ 
+ add_executable(spirv_cross_msl "spirv_cross_msl.cpp")
+ 

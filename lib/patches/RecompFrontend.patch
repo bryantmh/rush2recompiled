@@ -121,18 +121,23 @@ index 33f79ab..c7f8401 100644
          // The first option is treated as disabled and the second option is treated as enabled.
          bool is_texture_pack_enable_config_option(const recomp::config::ConfigOption& option, bool show_errors);
 diff --git a/recompui/src/base/ui_state.cpp b/recompui/src/base/ui_state.cpp
-index 277a421..d5baf97 100644
+index 277a421..ff99679 100644
 --- a/recompui/src/base/ui_state.cpp
 +++ b/recompui/src/base/ui_state.cpp
-@@ -5,6 +5,7 @@
+@@ -4,7 +4,12 @@
+ #else
  #include <SDL2/SDL_video.h>
  #endif
++#include <algorithm>
  #include <chrono>
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
 +#include <thread>
  
  #include "rt64_render_hooks.h"
  
-@@ -527,6 +528,12 @@ bool recompui::try_deque_event(SDL_Event& out) {
+@@ -527,6 +532,12 @@ bool recompui::try_deque_event(SDL_Event& out) {
      return ui_event_queue.try_dequeue(out);
  }
  
@@ -145,7 +150,7 @@ index 277a421..d5baf97 100644
  recompui::MenuAction recompui::menu_action_mapping::menu_action_from_rml_key(const Rml::Input::KeyIdentifier& key) {
      auto it = recompui::menu_action_mapping::rml_key_to_action.find(key);
      if (it != recompui::menu_action_mapping::rml_key_to_action.end()) {
-@@ -646,7 +653,11 @@ void recompui::activate_mouse() {
+@@ -646,7 +657,11 @@ void recompui::activate_mouse() {
      ui_state->update_focus(true, false);
  }
  
@@ -157,7 +162,7 @@ index 277a421..d5baf97 100644
  
      apply_background_input_mode();
  
-@@ -662,6 +673,11 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -662,6 +677,11 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
  
      std::lock_guard lock{ ui_state_mutex };
  
@@ -169,7 +174,7 @@ index 277a421..d5baf97 100644
      SDL_Event cur_event{};
  
      bool mouse_moved = false;
-@@ -710,11 +726,7 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -710,11 +730,7 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
                  }
                  last_mouse_pos[0] = cur_event.motion.x;
                  last_mouse_pos[1] = cur_event.motion.y;
@@ -182,7 +187,23 @@ index 277a421..d5baf97 100644
              }
              // fallthrough
              case SDL_EventType::SDL_MOUSEBUTTONDOWN:
-@@ -904,8 +916,21 @@ void recompui::set_render_hooks() {
+@@ -870,7 +886,14 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+         int height = swap_chain_framebuffer->getHeight();
+ 
+         // Scale the UI based on the window size with 1080 vertical resolution as the reference point.
+-        ui_state->context->SetDensityIndependentPixelRatio((height) / 1080.0f);
++        float dp_ratio = height / 1080.0f;
++#if defined(__APPLE__) && TARGET_OS_IOS
++        // iOS only: a screen narrower than 16:9 (an iPad, a phone unfolded) would lay out under 1920 units wide, and the
++        // tab row and the Games tab's headings ran into each other. Scale to the width then, so the layout is never
++        // narrower than the 16:9 one and the text is a little smaller (docs/ios.md, "UI scale").
++        dp_ratio = std::min(dp_ratio, width / 1920.0f);
++#endif
++        ui_state->context->SetDensityIndependentPixelRatio(dp_ratio);
+ 
+         ui_state->render_interface.start(command_list, width, height);
+ 
+@@ -904,8 +927,21 @@ void recompui::set_render_hooks() {
  }
  
  void recompui::message_box(const char* msg) {
@@ -205,7 +226,7 @@ index 277a421..d5baf97 100644
  }
  
  void recompui::show_context(ContextId context, std::string_view param) {
-@@ -999,6 +1024,12 @@ Rml::ElementDocument* recompui::load_document(const std::filesystem::path& path)
+@@ -999,6 +1035,12 @@ Rml::ElementDocument* recompui::load_document(const std::filesystem::path& path)
  Rml::ElementDocument* recompui::create_empty_document() {
      std::lock_guard lock{ui_state_mutex};
  
@@ -415,18 +436,24 @@ index 1f98b3c..7031967 100644
                          installation.mod_file = target_path;
                      }
 diff --git a/recompui/src/composites/ui_mod_menu.cpp b/recompui/src/composites/ui_mod_menu.cpp
-index 02455fd..937f2e8 100644
+index 02455fd..7c75993 100644
 --- a/recompui/src/composites/ui_mod_menu.cpp
 +++ b/recompui/src/composites/ui_mod_menu.cpp
-@@ -10,6 +10,7 @@
+@@ -10,8 +10,13 @@
  
  #include "librecomp/mods.hpp"
  
 +#include <cstdlib>
  #include <string>
  
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
  #ifdef WIN32
-@@ -279,42 +280,46 @@ void ModMenu::refresh_mods(bool scan_mods) {
+ #include <shellapi.h>
+ #endif
+@@ -279,42 +284,51 @@ void ModMenu::refresh_mods(bool scan_mods) {
          recompui::release_image(thumbnail);
      }
  
@@ -469,8 +496,13 @@ index 02455fd..937f2e8 100644
      std::system(command.c_str());
  #elif defined(__APPLE__)
 -    std::string command = "open \"" + mods_directory.string() + "\"";
++#if TARGET_OS_IOS
++    // iOS has no system() and can't open a file browser; the app's Documents folder is reachable from Finder.
++    (void)folder;
++#else
 +    std::string command = "open \"" + folder.string() + "\"";
      std::system(command.c_str());
++#endif
  #else
      static_assert(false, "Not implemented for this platform.");
  #endif
@@ -493,7 +525,7 @@ index 02455fd..937f2e8 100644
  }
  
  void ModMenu::mod_toggled(bool enabled) {
-@@ -344,7 +349,10 @@ void ModMenu::mod_selected(uint32_t mod_index) {
+@@ -344,7 +358,10 @@ void ModMenu::mod_selected(uint32_t mod_index) {
          bool deprecated = recomp::mods::is_mod_deprecated(mod_details[mod_index].mod_id, mod_details[mod_index].version);
          bool toggle_enabled = !auto_enabled && !deprecated && (mod_details[mod_index].runtime_toggleable || !ultramodern::is_game_started());
          bool configure_enabled = !config_schema.options.empty();
@@ -505,7 +537,7 @@ index 02455fd..937f2e8 100644
          mod_entry_buttons[active_mod_index]->set_selected(true);
      }
  }
-@@ -639,10 +647,6 @@ void ModMenu::process_event(const Event &e) {
+@@ -639,10 +656,6 @@ void ModMenu::process_event(const Event &e) {
              mods_dirty = false;
              mod_scan_queued = false;
          }
@@ -516,7 +548,7 @@ index 02455fd..937f2e8 100644
          if (active_mod_index != -1) {        
              bool auto_enabled = recomp::mods::is_mod_auto_enabled(mod_details[active_mod_index].mod_id);
              bool deprecated = recomp::mods::is_mod_deprecated(mod_details[active_mod_index].mod_id, mod_details[active_mod_index].version);
-@@ -672,7 +676,9 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
+@@ -672,7 +685,9 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
      set_justify_content(JustifyContent::FlexStart);
      set_width(100.0f, Unit::Percent);
      set_height(100.0f, Unit::Percent);
@@ -527,7 +559,7 @@ index 02455fd..937f2e8 100644
      {
          body_container = context.create_element<Container>(this, FlexDirection::Row, JustifyContent::FlexStart);
          body_container->set_as_navigation_container(NavigationType::Horizontal);
-@@ -720,12 +726,11 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
+@@ -720,12 +735,11 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
          footer_container->set_border_bottom_right_radius(16.0f);
          {
              Button* configure_button = mod_details_panel->get_configure_button();
@@ -562,6 +594,38 @@ index 294c371..5e5e2b0 100644
      IconButton *refresh_button = nullptr;
      Button *mods_folder_button = nullptr;
      int32_t active_mod_index = -1;
+diff --git a/recompui/src/config/ui_config.cpp b/recompui/src/config/ui_config.cpp
+index 6c84c05..13233dd 100644
+--- a/recompui/src/config/ui_config.cpp
++++ b/recompui/src/config/ui_config.cpp
+@@ -5,6 +5,9 @@
+ #include "recompinput/profiles.h"
+ #include "util/file.h"
+ #include "librecomp/game.hpp"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
+ 
+ static std::vector<std::pair<std::string, recomp::config::Config>> configs;
+ 
+@@ -154,6 +157,9 @@ namespace recompui {
+         }
+         config_modal->set_selected_tab(0);
+         auto header_right = config_modal->get_header()->get_right();
++#if !(defined(__APPLE__) && TARGET_OS_IOS)
++        // No Quit button on iOS: an iOS app doesn't quit itself (Apple's Human Interface Guidelines, QA1561); the player
++        // leaves it from the app switcher. Saves are written as the game makes them, so nothing waits for a quit.
+         auto quit_button = config_modal->modal_root_context.create_element<IconButton>(header_right, "icons/Quit.svg", ButtonStyle::Basic);
+         quit_button->add_pressed_callback([]() {
+             if (ultramodern::is_game_started()) {
+@@ -162,6 +168,7 @@ namespace recompui {
+                 ultramodern::quit();
+             }
+         });
++#endif
+         auto close_button = config_modal->modal_root_context.create_element<IconButton>(header_right, "icons/X.svg", ButtonStyle::Basic);
+         close_button->add_pressed_callback([]() {
+             config::close();
 diff --git a/recompui/src/config/ui_config_tab_graphics.cpp b/recompui/src/config/ui_config_tab_graphics.cpp
 index 4fdf81f..87f4c1f 100644
 --- a/recompui/src/config/ui_config_tab_graphics.cpp

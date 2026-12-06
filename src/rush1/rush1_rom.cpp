@@ -27,6 +27,7 @@
 #include "elements/ui_button.h"
 #include "elements/ui_label.h"
 #include "options_page.h"
+#include "ios_platform.h"
 
 #include "car1_stripes.h"
 #include "track1.h"
@@ -232,6 +233,10 @@ void rush2::track1::add_games_section(rush2::ui::OptionsPage* page, std::functio
     auto* button = context.create_element<recompui::Button>(heading.row, "Select ROM", recompui::ButtonStyle::Secondary);
     button->set_flex_shrink(0.0f);  // Beside a long title in a narrow column, the title wraps instead.
     button->add_pressed_callback(select_rom);
+    // iOS: no file browser to pick with. The file is dropped in the app's Documents from Finder and found at start (src/ios/ios_roms.cpp).
+#if RUSH2_IOS
+    button->set_enabled(false);
+#endif
     page->add_option(rush2::wings::games_config(), tracks_option_id);
     page->add_option(rush2::wings::games_config(), stripes_option_id);
     refresh = [note = heading.note, shown = rush2::track1::rom_available()]() mutable {

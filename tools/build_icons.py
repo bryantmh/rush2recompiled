@@ -6,6 +6,9 @@ Writes:
   icons/512.png               App icon, full size (resized from icons/logo.png, the Rush 2 Recompiled artwork).
   icons/app.ico               App icon for the Windows executable (16 to 256 px), used by icons/app.rc.
   assets/icon_128.rgba        128x128 RGBA pixels for the window icon (src/main.cpp sets it with SDL).
+  icons/ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+                              iOS app icon: 1024 px, opaque (iOS rejects transparency and rounds the corners itself).
+                              cmake/ios/Rush2iOS.cmake compiles the catalog with actool (docs/ios.md, "App icon").
   tools/font_pack/thumb.png   Mod menu thumbnail for the font pack (tools/build_font_pack.py packs it).
 
 Everything is drawn at 4x and downsampled. Text uses Inter (assets/InterVariable.ttf, SIL Open Font License).
@@ -131,6 +134,17 @@ def drawn_app_icon(size=512):
     return out.resize((size, size), Image.LANCZOS)
 
 
+def ios_app_icon(size=1024):
+    """The iOS icon: the round artwork centered on a dark blue gradient, with no transparency at all."""
+    top, bottom = (34, 52, 104), (8, 12, 34)
+    out = gradient((size, size), top, bottom)
+    logo_size = int(size * 0.94)
+    logo = Image.open(os.path.join(ROOT, 'icons', 'logo.png')).convert('RGBA').resize((logo_size, logo_size), Image.LANCZOS)
+    offset = (size - logo_size) // 2
+    out.alpha_composite(logo, (offset, offset))
+    return out.convert('RGB')
+
+
 def font_pack_thumb(size=256):
     S = size * SS
     img = gradient((S, S), (34, 28, 52), (14, 12, 22))
@@ -183,6 +197,10 @@ def main():
                                                           (128, 128), (256, 256)])
     with open(os.path.join(ROOT, 'assets', 'icon_128.rgba'), 'wb') as f:
         f.write(icon.resize((128, 128), Image.LANCZOS).tobytes())
+
+    ios_dir = os.path.join(icons_dir, 'ios', 'Assets.xcassets', 'AppIcon.appiconset')
+    os.makedirs(ios_dir, exist_ok=True)
+    ios_app_icon(1024).save(os.path.join(ios_dir, 'icon-1024.png'))
 
     font_pack_thumb(256).save(os.path.join(ROOT, 'tools', 'font_pack', 'thumb.png'))
 

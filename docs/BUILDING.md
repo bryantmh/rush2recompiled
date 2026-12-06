@@ -105,6 +105,15 @@ with the code segments appended uncompressed at fake ROM addresses (`0x01000000`
 places the sections there, and hooks in `us.toml` call `load_overlays` with those fake addresses right after the game
 inflates each segment, so function pointer lookups resolve.
 
+## Platforms
+
+| Platform | Built on | How | Notes |
+|---|---|---|---|
+| Windows | Windows PC | `python tools/build.py` (below) | the main development platform |
+| Linux (AppImage) | WSL or Linux | `tools/build_linux.sh` | [docs/linux.md](linux.md) |
+| macOS | Mac (GitHub Actions) | `tools/build_macos.sh` | [docs/macos.md](macos.md) |
+| iOS (iPhone, iPad) | Mac | `tools/ios/build_app.sh <dump>` | [docs/ios.md](ios.md): folder map, dependencies, signing; the build makes no release and the app must not be shared |
+
 ## Building (Windows)
 
 Requirements: Visual Studio 2022+ Build Tools (C++), LLVM/clang-cl, CMake, Ninja, Python 3 with `spimdisasm`.
