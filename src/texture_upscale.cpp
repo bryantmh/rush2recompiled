@@ -72,6 +72,7 @@
 #include "texture_origin.h"
 #include "texture_upscale.h"
 #include "track_cache.h"
+#include "ios_platform.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -105,7 +106,13 @@ namespace {
     // user_texture_pack/, the upscaler's results in generated_texture_cache/.
     std::filesystem::path root() { return asset_dump_dir(); }
     std::filesystem::path dump_dir() { return root() / "textures"; }
+#if RUSH2_IOS
+    // iOS: in the app's Documents, where the player copies it from a computer (Finder or the Files app); asset_dump
+    // isn't reachable there (docs/ios.md, "Graphics options on iOS").
+    std::filesystem::path upscaled_dir() { return rush2::ios::documents_directory() / "user_texture_pack"; }
+#else
     std::filesystem::path upscaled_dir() { return root() / "user_texture_pack"; }
+#endif
     // Tiles a half-body sheet gives back all of (rush2::sheet::covers): out of the folders to upscale, kept for Install.
     std::filesystem::path covered_dir() { return root() / "sheet_tiles"; }
     std::filesystem::path work_dir() { return generated_cache_dir() / "work"; }
@@ -532,23 +539,7 @@ namespace {
             dump_done = 0;
             std::thread([this]() {
                 wait_migrated();
-                size_t count = dump_named();
-                std::vector<std::pair<std::string, uint64_t>> disc_named;
-                bool interface;
-                {
-                    std::unique_lock lock(mutex);
-                    interface = ui_upscaling;
-                }
-                count += rush2::rom2049::dc::dump_images(dump_dir() / dc_folder, interface, &dump_done, &disc_named);
-                // The disc images are named by the disc's texture names; installs find them through names.txt.
-                std::map<std::string, DumpName> names;
-                for (const auto& [path, key] : disc_named) names[path] = { path, key };
-                if (!names.empty()) {
-                    migrate_key_names(dc_folder, { { dc_folder, names } });
-                    write_dump_names(dump_dir() / dc_folder, names);
-                }
-                write_dump_readme();
-                dump_count = count;
+                dump_count = dump_all();
                 dumping = false;
             }).detach();
         }
@@ -1004,6 +995,15 @@ namespace {
             std::thread([this]() {
                 wait_migrated();
                 install_error.clear();
+#if RUSH2_IOS
+                // iOS has no Dump Textures button, but Install matches the upscales against the dump: made here, once
+                // (docs/ios.md, "Graphics options on iOS").
+                std::error_code ec;
+                if (!std::filesystem::exists(dump_dir() / "README.txt", ec)) {
+                    dump_done = 0;
+                    dump_count = dump_all();
+                }
+#endif
                 install_count = install();
                 installing_flag = false;
             }).detach();
@@ -1015,6 +1015,27 @@ namespace {
         const std::string& install_failure() const { return install_error; }
 
     private:
+        // Dump Textures' work (start_dump): returns how many textures were written.
+        size_t dump_all() {
+            size_t count = dump_named();
+            std::vector<std::pair<std::string, uint64_t>> disc_named;
+            bool interface;
+            {
+                std::unique_lock lock(mutex);
+                interface = ui_upscaling;
+            }
+            count += rush2::rom2049::dc::dump_images(dump_dir() / dc_folder, interface, &dump_done, &disc_named);
+            // The disc images are named by the disc's texture names; installs find them through names.txt.
+            std::map<std::string, DumpName> names;
+            for (const auto& [path, key] : disc_named) names[path] = { path, key };
+            if (!names.empty()) {
+                migrate_key_names(dc_folder, { { dc_folder, names } });
+                write_dump_names(dump_dir() / dc_folder, names);
+            }
+            write_dump_readme();
+            return count;
+        }
+
         // Puts new_file in place of the installed pack (or, with new_file empty, deletes it). Both the mod context and
         // RT64 (which reads replacements from the .rtz while it's enabled) keep it open, and Windows won't replace an
         // open file: RT64 is told to drop it (secondary_disable_texture_pack, as the mods menu's toggle does; disabling
@@ -1852,13 +1873,19 @@ void add_options(recomp::config::Config& config) {
         "<br/><br/>"
         "<recomp-color primary>Off</recomp-color> uses the original textures. "
         "<recomp-color primary>HQ2x</recomp-color> and <recomp-color primary>HQ4x</recomp-color> smooth the pixels "
-        "like emulators' texture enhancement. "
-        "<recomp-color primary>Custom</recomp-color> runs the command below instead.",
+        "like emulators' texture enhancement."
+#if !RUSH2_IOS
+        " <recomp-color primary>Custom</recomp-color> runs the command below instead."
+#endif
+        ,
         {
             { Mode::Off, "Off", "Off" },
             { Mode::Hq2x, "Hq2x", "HQ2x" },
             { Mode::Hq4x, "Hq4x", "HQ4x" },
+#if !RUSH2_IOS
+            // iOS apps can't start other programs, so there is no Custom there (docs/ios.md, "Graphics options on iOS").
             { Mode::Custom, "Custom", "Custom" },
+#endif
         },
         Mode::Off
     );
@@ -1867,7 +1894,10 @@ void add_options(recomp::config::Config& config) {
         std::string name = value.is_string() ? value.get<std::string>() : "";
         if (name == "Hq2x" || name == "Esrgan2x") return (uint32_t)Mode::Hq2x;
         if (name == "Hq4x" || name == "Esrgan4x") return (uint32_t)Mode::Hq4x;
+#if !RUSH2_IOS
         if (name == "Custom") return (uint32_t)Mode::Custom;
+#endif
+        // iOS has no Custom (a config copied from a desktop install): Off.
         return (uint32_t)Mode::Off;
     });
 
@@ -2029,9 +2059,16 @@ void add_buttons(rush2::ui::OptionsPage* page) {
     }
 
     page->add_heading("Your Own Upscales", "",
+#if RUSH2_IOS
+        "Use sharper textures made on a computer: copy its user_texture_pack folder into this app's Documents "
+        "(Finder or the Files app), then press <recomp-color primary>Install Upscaled Textures</recomp-color>. "
+        "Dumping textures and models is done on a computer."
+#else
         "Make your own sharper textures: dump the game's textures, make bigger versions of them with any image "
         "upscaler, save those in the user_texture_pack folder next to the dumped textures, then press "
-        "<recomp-color primary>Install Upscaled Textures</recomp-color>.");
+        "<recomp-color primary>Install Upscaled Textures</recomp-color>."
+#endif
+        );
 
     // Each row of buttons gets a line of its own, so the buttons keep their full size; it scrolls into view as the
     // controller reaches them.
@@ -2094,16 +2131,31 @@ void add_buttons(rush2::ui::OptionsPage* page) {
     });
 
     row = page->add_row(
+#if RUSH2_IOS
+        "<recomp-color primary>Install Upscaled Textures</recomp-color> uses the user_texture_pack folder in this "
+        "app's Documents: the one a computer's Dump Textures and upscaler made, with its folders and file names as "
+        "they are (user_texture_pack/rush2/cars/...)."
+#else
         "<recomp-color primary>Open Dump Folder</recomp-color> shows the asset_dump folder: the dumped textures in "
         "textures, the models in models. Save your upscaled textures in user_texture_pack, in the same folders and "
         "keeping the file names, then press <recomp-color primary>Install Upscaled Textures</recomp-color> to use "
-        "them.");
+        "them."
+#endif
+        );
     Button* folder_button = context.create_element<Button>(row, "Open Dump Folder", ButtonStyle::Secondary);
     folder_button->add_pressed_callback([]() {
         std::error_code ec;
         std::filesystem::create_directories(asset_dump_dir(), ec);
         open_folder(asset_dump_dir());
     });
+
+    // iOS: no dumping (docs/ios.md, "Graphics options on iOS"). The dumps are thousands of files the player can only
+    // reach from a Mac, and the app can't open a folder; Install Upscaled Textures stays.
+#if RUSH2_IOS
+    for (Button* button : { dump_button, models_button, folder_button }) {
+        button->set_enabled(false);
+    }
+#endif
 
     Button* install_button = context.create_element<Button>(row, "Install Upscaled Textures", ButtonStyle::Secondary);
     // An install still running from before the page was last closed shows here until it ends.
@@ -2130,7 +2182,7 @@ void add_buttons(rush2::ui::OptionsPage* page) {
         }
         else {
             const std::string& why = upscaler.install_failure();
-            install_button->set_text(count == 0 ? "Nothing in user_texture_pack"
+            install_button->set_text(count == 0 ? (RUSH2_IOS ? "Nothing in Documents/user_texture_pack" : "Nothing in user_texture_pack")
                                                 : why.empty() ? "Install Failed" : "Install Failed: " + why);
         }
     });

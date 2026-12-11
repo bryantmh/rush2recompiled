@@ -21,6 +21,7 @@
 #include "elements/ui_button.h"
 #include "elements/ui_label.h"
 
+#include "ios_platform.h"
 #include "arcade2049.h"
 #include "car_mods.h"
 #include "options_page.h"
@@ -333,6 +334,10 @@ void a49::add_games_section(rush2::ui::OptionsPage* page, std::function<void()>&
         }
         start(game, data);
     });
+    // iOS: the mods are built at start from the ROMs dropped in Documents (src/ios/ios_roms.cpp), never by hand.
+#if RUSH2_IOS
+    build->set_enabled(false);
+#endif
     Button* select = context.create_element<Button>(row, "Select Folder", ButtonStyle::Secondary);
     select->add_pressed_callback([&game]() {
         recompui::file::open_file_dialog([&game](bool success, const std::filesystem::path& path) {
@@ -347,6 +352,10 @@ void a49::add_games_section(rush2::ui::OptionsPage* page, std::function<void()>&
             start(game, *data);
         });
     });
+    // iOS: no file browser to pick with. The file is dropped in the app's Documents from Finder and found at start (src/ios/ios_roms.cpp).
+#if RUSH2_IOS
+    select->set_enabled(false);
+#endif
     GameState& s = state_of(game);
     refresh = [note = heading.note, &game, &s, seen = s.generation.load()]() mutable {
         int now = s.generation.load();
@@ -394,12 +403,25 @@ void a49::refresh_now() {
             Installed have = installed(id);
             built_by_game = built_by_game || (have.rtz && !have.key.empty());
         }
-        std::filesystem::path data = built_by_game || test ? data_dir(*game) : std::filesystem::path();
+        // iOS (src/ios/ios_roms.cpp sets RUSH2_AUTO_INSTALL_MODS when arcade data is in Documents): a game with its
+        // data and no mod yet is installed now, as the test aid does, so nobody presses Build and Install.
+        bool first_install = false;
+#if RUSH2_IOS
+        if (const char* a = std::getenv("RUSH2_AUTO_INSTALL_MODS"); a && *a == '1') {
+            first_install = true;
+            for (const auto& [id, cars] : mods_of(*game)) {
+                Installed have = installed(id);
+                if (have.rtz || have.loose) first_install = false;
+            }
+        }
+#endif
+        bool fresh = test || first_install;
+        std::filesystem::path data = built_by_game || fresh ? data_dir(*game) : std::filesystem::path();
         if (data.empty()) continue;
         // A build already going (the Games tab's button) is waited for, then the check runs again on what it installed.
         GameState& s = state_of(*game);
         while (s.busy.exchange(true)) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        run(*game, data, !test);
+        run(*game, data, !fresh);
         s.busy = false;
         s.generation++;
     }

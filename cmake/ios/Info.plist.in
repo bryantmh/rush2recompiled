@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- iOS Info.plist template, filled in by CMake from cmake/ios/Rush2iOS.cmake (docs/ios.md). -->
+<plist version="1.0">
+<dict>
+    <!-- Identity: set from the RUSH2_IOS_BUNDLE_ID cache variable and the VERSION file. -->
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleName</key><string>${MACOSX_BUNDLE_BUNDLE_NAME}</string>
+    <key>CFBundleDisplayName</key><string>Rush 2: Recompiled</string>
+    <key>CFBundleExecutable</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+    <key>CFBundleIdentifier</key><string>${MACOSX_BUNDLE_GUI_IDENTIFIER}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
+    <key>CFBundleVersion</key><string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
+
+    <!-- Home screen icon: icons/ios/Assets.xcassets compiled by actool into the bundle (Rush2iOS.cmake). Without these
+         keys and Assets.car iOS shows its blank default icon. The file names are the ones actool writes. -->
+    <key>CFBundleIcons</key>
+    <dict><key>CFBundlePrimaryIcon</key>
+        <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array>
+              <key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
+    <key>CFBundleIcons~ipad</key>
+    <dict><key>CFBundlePrimaryIcon</key>
+        <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string></array>
+              <key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
+
+    <!-- Devices: iPhone and iPad with Metal, from the deployment target up. -->
+    <key>LSRequiresIPhoneOS</key><true/>
+    <key>MinimumOSVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+    <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string><string>metal</string></array>
+
+    <!-- Presentation: full screen, landscape only, no status bar. -->
+    <key>UILaunchScreen</key><dict/>
+    <key>UIRequiresFullScreen</key><true/>
+    <key>UIStatusBarHidden</key><true/>
+    <key>UIViewControllerBasedStatusBarAppearance</key><false/>
+
+    <!-- ProMotion iPhones: without this Core Animation holds an iPhone app to 60 frames a second whatever it draws
+         (an iPad has no such limit). The Framerate option still decides; the iOS default is Manual 60. -->
+    <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+
+    <key>UISupportedInterfaceOrientations</key>
+    <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+
+    <!-- Game files: the build puts the Rush 2 ROM in the bundle; the other games' files are copied into Documents
+         (Finder, the Files app or tools/ios/add_game.py), and so can a Rush 2 ROM when the app was built without one. -->
+    <key>UIFileSharingEnabled</key><true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+
+    <!-- Online play on the local network (docs/ios.md, "Online play on iOS"): iOS asks the player once, with this text. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Rush 2 Recompiled uses your local network to host and join races with players on the same Wi-Fi.</string>
+
+    <!-- Input: game controllers drive the UI, and pointer/keyboard events reach SDL. -->
+    <key>GCSupportsControllerUserInteraction</key><true/>
+    <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+</dict>
+</plist>

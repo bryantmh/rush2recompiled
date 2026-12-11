@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "enet/enet.h"
+#include "ios_platform.h"
 
 #include "online_internal.h"
 
@@ -19,6 +20,12 @@ namespace {
     constexpr auto lobby_lifetime = std::chrono::seconds(4);
 
     ENetSocket send_socket = ENET_SOCKET_NULL;
+
+#if RUSH2_IOS
+    // Where the beacon goes on iOS instead of the broadcast address (rush2::ios::lan_unicast_hosts), worked out when
+    // the beacons start. The other machines hear it as they hear a broadcast.
+    std::vector<uint32_t> beacon_hosts;
+#endif
 
     std::mutex listen_mutex;
     std::thread listen_thread;
@@ -112,15 +119,28 @@ void rush2::online::send_beacon(const std::vector<uint8_t>& payload) {
         if (send_socket == ENET_SOCKET_NULL) {
             return;
         }
+#if RUSH2_IOS
+        enet_socket_set_option(send_socket, ENET_SOCKOPT_NONBLOCK, 1);  // A full send buffer drops a beacon, never waits.
+        std::vector<std::string> mine = local_addresses();
+        beacon_hosts = mine.empty() ? std::vector<uint32_t>{} : rush2::ios::lan_unicast_hosts(mine.front());
+#else
         enet_socket_set_option(send_socket, ENET_SOCKOPT_BROADCAST, 1);
+#endif
     }
     ENetBuffer buf{};
     buf.data = const_cast<uint8_t*>(payload.data());
     buf.dataLength = payload.size();
     ENetAddress to{};
     to.port = discovery_port;
+#if RUSH2_IOS
+    for (uint32_t host : beacon_hosts) {
+        to.host = host;
+        enet_socket_send(send_socket, &to, &buf, 1);
+    }
+#else
     to.host = ENET_HOST_BROADCAST;
     enet_socket_send(send_socket, &to, &buf, 1);
+#endif
     enet_address_set_host_ip(&to, "127.0.0.1");
     enet_socket_send(send_socket, &to, &buf, 1);
 }

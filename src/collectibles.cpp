@@ -458,7 +458,9 @@ namespace {
         std::copy(m.begin(), m.begin() + sfrush_courses, p.sfrush.begin());
         std::copy(m.begin() + first_rush2049, m.begin() + first_stunt, p.rush2049.begin());
         std::copy(m.begin() + first_stunt, m.begin() + first_ps1, p.stunt2049.begin());
-        std::copy(m.begin() + first_ps1, m.end(), p.sfrush_ps1.begin());
+        // Only the PS1 course's mask: Masks goes on past it with the Rush 2 extra bits, and copying to m.end() overran
+        // sfrush_ps1 by 12 masks, which smashed the caller's saved registers on iOS (car select crashed at once).
+        std::copy(m.begin() + first_ps1, m.begin() + courses, p.sfrush_ps1.begin());
         return p;
     }
 }

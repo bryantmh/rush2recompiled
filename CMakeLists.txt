@@ -87,11 +87,15 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime)
 
 # Online play (src/online/, docs/online.md): ENet for the connections, miniupnpc to open the host's port on the router.
 add_subdirectory(${CMAKE_SOURCE_DIR}/lib/enet ${CMAKE_BINARY_DIR}/enet)
-set(UPNPC_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(UPNPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(UPNPC_BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
-set(UPNPC_NO_INSTALL ON CACHE BOOL "" FORCE)
-add_subdirectory(${CMAKE_SOURCE_DIR}/lib/miniupnp/miniupnpc ${CMAKE_BINARY_DIR}/miniupnpc)
+# iOS has no UPnP (src/ios/ios_upnp.cpp stands in for src/online/online_upnp.cpp, docs/ios.md "Online play on iOS").
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(UPNPC_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(UPNPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(UPNPC_BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
+    set(UPNPC_NO_INSTALL ON CACHE BOOL "" FORCE)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/lib/miniupnp/miniupnpc ${CMAKE_BINARY_DIR}/miniupnpc)
+    set(RUSH2_UPNP_LIB libminiupnpc-static)
+endif()
 
 # CHD disc images (src/chd_image.cpp). libchdr decompresses with the zstd and miniz already built rather than its own
 # copies, which would clash with them at link time: zstd is rt64's (as a "system" zstd: cmake/zstd/zstdConfig.cmake),
@@ -423,9 +427,15 @@ else()
     set(THREADS_PREFER_PTHREAD_FLAG TRUE)
     find_package(Threads REQUIRED)
     if (APPLE)
-        # macOS packaging (the .app bundle, its libraries and signature) is tools/build_macos.sh. Notes: docs/macos.md.
-        target_link_libraries(Rush2Recompiled PRIVATE ${CMAKE_DL_LIBS} Threads::Threads
-            "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework IOKit")
+        if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+            # iPhone and iPad: bundle, iOS sources, embedded SDL and frameworks (cmake/ios/Rush2iOS.cmake, docs/ios.md).
+            include(${CMAKE_SOURCE_DIR}/cmake/ios/Rush2iOS.cmake)
+            rush2_configure_ios(Rush2Recompiled)
+        else()
+            # macOS packaging (the .app bundle, its libraries and signature) is tools/build_macos.sh. Notes: docs/macos.md.
+            target_link_libraries(Rush2Recompiled PRIVATE ${CMAKE_DL_LIBS} Threads::Threads
+                "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework IOKit")
+        endif()
     else()
         target_link_libraries(Rush2Recompiled PRIVATE "-latomic -static-libstdc++" ${CMAKE_DL_LIBS} Threads::Threads)
     endif()
@@ -479,15 +489,17 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/lib/RecompFrontend)
 
 target_include_directories(Rush2Recompiled PRIVATE
     ${CMAKE_SOURCE_DIR}/lib/enet/include
-    ${CMAKE_SOURCE_DIR}/lib/miniupnp/miniupnpc/include
 )
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    target_include_directories(Rush2Recompiled PRIVATE ${CMAKE_SOURCE_DIR}/lib/miniupnp/miniupnpc/include)
+endif()
 if (WIN32)
     target_link_libraries(Rush2Recompiled PRIVATE ws2_32 iphlpapi)
 endif()
 
 target_link_libraries(Rush2Recompiled PRIVATE
     enet
-    libminiupnpc-static
+    ${RUSH2_UPNP_LIB}
     RecompiledFuncs
     recompui
     recompinput

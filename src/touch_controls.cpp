@@ -15,7 +15,7 @@
 // (gamescope_touch below).
 //
 // The overlay is a recompui context that never takes input, laid out in dp: recompui scales 1 dp to 1/1080 of the
-// window's height, so the screen is 1080 dp tall and 1080 * width / height dp wide, and a finger's normalized position
+// window's height (on iOS see screen_dp()), so the screen is 1080 dp tall and 1080 * width / height dp wide, and a finger's normalized position
 // converts to the same units the controls are placed in. Controls are anchored to the left or right edge (or the
 // middle) and the bottom (or top), so wider and narrower windows keep them under the thumbs. The overlay is only
 // shown while it's on screen; RmlUi is only touched when something on it changed.
@@ -45,6 +45,7 @@
 #include "librecomp/config.hpp"
 #include "ultramodern/ultramodern.hpp"
 
+#include "ios_platform.h"
 #include "battle.h"
 #include "race_setup.h"
 #include "rush2.h"
@@ -73,7 +74,22 @@ namespace {
     constexpr uint16_t n64_r = 0x0010;
     constexpr uint16_t n64_c_up = 0x0008;
 
-    constexpr float screen_dp = 1080.0f; // The window's height in dp.
+    // The window's height in dp. 1080 where recompui scales to the height; on iOS it scales to the width as well on a
+    // screen narrower than 16:9 (min(height / 1080, width / 1920), draw_hook in RecompFrontend's ui_state.cpp, kept in
+    // lib/patches/RecompFrontend.patch), which makes the screen taller than 1080 dp. Kept up to date by
+    // update_screen_dp wherever the window's size is read; the overlay's own size and every hit test follow it.
+    std::atomic<float> screen_dp_value{ 1080.0f };
+    float screen_dp() { return screen_dp_value.load(std::memory_order_relaxed); }
+    void update_screen_dp(int w, int h) {
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+#if RUSH2_IOS
+        screen_dp_value = std::max(1080.0f, 1920.0f * h / w);
+#else
+        screen_dp_value = 1080.0f;
+#endif
+    }
 
     enum class Layout { Race, Menu };
     enum class Kind { Action, Button, Menu };
@@ -183,6 +199,9 @@ namespace {
     int stick_zone = 0;         // Where the knob is, for the ticks: 0 in the deadzone, 1 out of it, 2 at the rim.
     rush2::touch::Held held_state;
     bool dirty = true;          // The overlay needs redrawing.
+#if RUSH2_IOS
+    int last_win_w = 0, last_win_h = 0;   // The window's size in pixels when the overlay was last checked.
+#endif
 
     bool shown(const Control& c) {
         return c.layout == layout && (c.only == Only::Always || (c.only == Only::Battle && battle_on) ||
@@ -192,7 +211,7 @@ namespace {
     // A control's center in dp from the screen's left and top, on a screen `width` dp wide.
     void center(const Control& c, float width, float* x, float* y) {
         *x = c.h == HAnchor::Left ? c.cx : c.h == HAnchor::Right ? width - c.cx : width / 2.0f + c.cx;
-        *y = c.top_anchored ? c.cy : screen_dp - c.cy;
+        *y = c.top_anchored ? c.cy : screen_dp() - c.cy;
     }
 
     // The control under a point (dp), or no_control: the nearest one the point is on, counting the slack.
@@ -274,7 +293,8 @@ namespace {
         if (window != nullptr) {
             SDL_GetWindowSize(window, &w, &h);
         }
-        return h > 0 ? screen_dp * w / h : screen_dp * 16.0f / 9.0f;
+        update_screen_dp(w, h);
+        return h > 0 ? screen_dp() * w / h : screen_dp() * 16.0f / 9.0f;
     }
 
     // The touch device of RUSH2_TEST_TOUCH's fingers.
@@ -351,14 +371,21 @@ namespace {
             SDL_Window* window = SDL_GetWindowFromID(e.windowID);
             int w = 0, h = 0;
             if (window != nullptr) {
+#if RUSH2_IOS
+                // iOS: in pixels, not points. recompui's context is sized in pixels and takes the mouse events' x and
+                // y as they come, so on a 3x screen points put every tap at a third of its place.
+                SDL_GetWindowSizeInPixels(window, &w, &h);
+#else
                 SDL_GetWindowSize(window, &w, &h);
+#endif
             }
             if (w <= 0 || h <= 0) {
                 return true;
             }
             int x = (int)(e.x * w);
             int y = (int)(e.y * h);
-            float px_per_dp = h / screen_dp;
+            update_screen_dp(w, h);
+            float px_per_dp = h / screen_dp();
             if (e.type == SDL_FINGERDOWN) {
                 m = MenuFinger{ e.fingerId, Gesture::Pending, e.windowID, x, y, (float)y };
                 // Off the window first, so the move to the finger is more than 100 px and recompui takes it.
@@ -431,7 +458,7 @@ namespace {
         std::lock_guard lock{ touch_mutex };
         float width = window_width_dp(e.windowID);
         float x = e.x * width;
-        float y = e.y * screen_dp;
+        float y = e.y * screen_dp();
         auto found = std::find_if(fingers.begin(), fingers.end(), [&](const Finger& f) { return f.id == e.fingerId; });
 
         if (e.type == SDL_FINGERDOWN) {
@@ -449,7 +476,7 @@ namespace {
             }
             bool stick_free = std::none_of(fingers.begin(), fingers.end(), [](const Finger& o) { return o.control == stick_control; });
             if (f.control == no_control && layout == Layout::Race && stick_free && x < width * stick_zone_width &&
-                y > screen_dp * stick_zone_top) {
+                y > screen_dp() * stick_zone_top) {
                 // The stick centers under the finger, even by an edge (drawn partly off screen): moved inward, it
                 // would start off center and need a long slide back before steering the other way.
                 stick_cx = x;
@@ -934,7 +961,7 @@ namespace {
             // At rest the stick sits at its place; held, it's where the finger landed (positions from the bottom left
             // corner, so the window's width doesn't matter).
             float x = stick_held ? cx : stick_rest_x;
-            float y = stick_held ? screen_dp - cy : stick_rest_y;
+            float y = stick_held ? screen_dp() - cy : stick_rest_y;
             float r = stick_size / 2.0f;
             overlay.stick->set_left(x - stick_size / 2.0f);
             overlay.stick->set_bottom(y - stick_size / 2.0f);
@@ -1030,6 +1057,25 @@ void rush2::touch::update() {
             stick_x = stick_y = 0.0f;
             update_held();
         }
+#if RUSH2_IOS
+        // The window's size changed (a foldable opened or closed): the controls follow the edges by themselves (the
+        // UI is laid out at the swap chain's size), but a finger down keeps a position from the old size, so those are
+        // let go. iOS only: on desktop screen_dp stays 1080 and a resize with a finger down is left as it was.
+        int win_w = 0, win_h = 0;
+        for (Uint32 id = 1; id < 16 && win_w * win_h == 0; id++) {
+            SDL_Window* w = SDL_GetWindowFromID(id);
+            if (w != nullptr) SDL_GetWindowSizeInPixels(w, &win_w, &win_h);
+        }
+        update_screen_dp(win_w, win_h);
+        if (win_w != last_win_w || win_h != last_win_h) {
+            last_win_w = win_w;
+            last_win_h = win_h;
+            for (Finger& f : fingers) f.control = no_control;
+            stick_x = stick_y = 0.0f;
+            update_held();
+            dirty = true;
+        }
+#endif
         if (!owns && !fingers.empty()) {
             release_all();
         }

@@ -24,7 +24,13 @@
 #include "ultramodern/ultra64.h"
 #include "ultramodern/ultramodern.hpp"
 #include "ultramodern/config.hpp"
-#define SDL_MAIN_HANDLED
+#include "ios_platform.h"
+#if RUSH2_IOS
+#include <unistd.h> // _exit
+#endif
+#if !RUSH2_IOS
+#define SDL_MAIN_HANDLED // iOS needs SDL's own main (src/ios/ios_main.cpp: SDL3 starts UIKit, then calls SDL_main).
+#endif
 #ifdef _WIN32
 #include "SDL.h"
 #else
@@ -157,6 +163,10 @@ ultramodern::renderer::WindowHandle create_window(ultramodern::gfx_callbacks_t::
 
 #if defined(__APPLE__)
     flags |= SDL_WINDOW_METAL;
+#if RUSH2_IOS
+    // Always a full screen window at the screen's native resolution.
+    flags = (flags & ~SDL_WINDOW_RESIZABLE) | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_BORDERLESS;
+#endif
 #elif defined(RT64_SDL_WINDOW_VULKAN)
     flags |= SDL_WINDOW_VULKAN;
 #endif
@@ -196,7 +206,12 @@ ultramodern::renderer::WindowHandle create_window(ultramodern::gfx_callbacks_t::
     return ultramodern::renderer::WindowHandle{ window };
 #elif defined(__APPLE__)
     SDL_MetalView view = SDL_Metal_CreateView(window);
+#if RUSH2_IOS
+    // iOS: the window handle is the Metal layer too (plume_ios.mm); sdl2-compat doesn't fill SDL_SysWMinfo's uikit.window.
+    return ultramodern::renderer::WindowHandle{ SDL_Metal_GetLayer(view),  SDL_Metal_GetLayer(view) };
+#else
     return ultramodern::renderer::WindowHandle{ wmInfo.info.cocoa.window,  SDL_Metal_GetLayer(view) };
+#endif
 #else
     static_assert(false && "Unimplemented");
 #endif
@@ -517,6 +532,16 @@ static void auto_import_rom(int argc, char** argv) {
     std::error_code ec;
     std::filesystem::path cwd = std::filesystem::current_path(ec);
     std::vector<std::filesystem::path> dirs = { cwd, cwd.parent_path() };
+#if RUSH2_IOS
+    // iOS: the ROM the app was built from sits in the bundle (Rush2iOS.cmake), so nobody is asked for it. A ROM the
+    // player copies into Documents from Finder (file sharing) is found too, and comes first.
+    if (std::filesystem::path documents = rush2::ios::documents_directory(); !documents.empty()) {
+        dirs.push_back(documents);
+    }
+    if (std::filesystem::path bundle = rush2::ios::bundle_directory(); !bundle.empty()) {
+        dirs.push_back(bundle);
+    }
+#endif
     // An AppImage runs from a mount of itself, so "next to the executable" means next to the .AppImage file.
     if (const char* appimage = getenv("APPIMAGE"); appimage != nullptr && appimage[0] != '\0') {
         dirs.push_back(std::filesystem::path{ appimage }.parent_path());
@@ -801,7 +826,10 @@ static void launcher_init(recompui::LauncherMenu* menu) {
     }
     // Never Start Game: with a ROM the launcher starts the game itself (launcher_update).
     launcher_buttons.push_back(game_options_menu->add_start_game_or_load_rom_option("Locate ROM", "Locate ROM"));
+#if !RUSH2_IOS
+    // iOS has no Exit: an iOS app doesn't quit itself (docs/ios.md, "Quitting").
     launcher_buttons.push_back(game_options_menu->add_exit_option());
+#endif
 }
 
 static void launcher_update(recompui::LauncherMenu*) {
@@ -925,7 +953,13 @@ int main(int argc, char** argv) {
     recompui::programconfig::set_program_name(rush2::program_name);
     recompui::programconfig::set_program_id(rush2::program_id);
 
+#if RUSH2_IOS
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "SDL audio init failed: %s\n", SDL_GetError());
+    }
+#else
     SDL_InitSubSystem(SDL_INIT_AUDIO);
+#endif
     if (!reset_audio(48000)) {
         return EXIT_FAILURE;
     }
@@ -1063,6 +1097,14 @@ int main(int argc, char** argv) {
     );
 
     NFD_Quit();
+
+#if RUSH2_IOS
+    // recomp::start returns once the game has shut down (Quit, the game's threads and saves all done). SDL3's UIKit
+    // start doesn't exit the process when main returns (SDL_uikitappdelegate.m keeps it for apps that set up in main),
+    // so the app sat frozen on a dead window. Leave without the static destructors, which wait on threads that are gone.
+    fflush(nullptr);
+    _exit(EXIT_SUCCESS);
+#endif
 
 #ifdef _WIN32
     timeEndPeriod(1);

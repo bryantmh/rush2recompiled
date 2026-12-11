@@ -33,6 +33,7 @@
 #include "elements/ui_label.h"
 #include "options_page.h"
 
+#include "ios_platform.h"
 #include "rush2.h"
 #include "car2049.h"
 #include "track2049.h"
@@ -272,12 +273,14 @@ namespace {
         wings_config.update_option_disabled(drones_option_id, disabled || !cars_on);
     }
 
-    void select_dreamcast_disc(const std::filesystem::path& path) {
+    // from_start: the disc found in the app's Documents at start (iOS, RUSH2049_DC_DISC): it doesn't take over from an N64 ROM already stored,
+    // as a relaunch with both stored wouldn't; load_chosen_source picks the copy the options say.
+    void select_dreamcast_disc(const std::filesystem::path& path, bool from_start = false) {
         if (importing.exchange(true)) {
             return;
         }
         update_rom_ui();
-        std::thread([path]() {
+        std::thread([path, from_start]() {
             using rush2::rom2049::dc::ImportResult;
             ImportResult result;
             try {
@@ -297,6 +300,10 @@ namespace {
             importing = false;
             switch (result) {
                 case ImportResult::Good:
+                    if (from_start) {
+                        load_chosen_source();
+                        break;
+                    }
                     // The disc takes over from any N64 ROM chosen before. The ROM's copy stays, so the Source
                     // option can switch back and the experimental disc support never costs anyone their setup.
                     set_rom(source);
@@ -684,6 +691,10 @@ void rush2::wings::add_games_section(rush2::ui::OptionsPage* page, std::function
     auto* button = context.create_element<recompui::Button>(heading.row, "Select ROM", recompui::ButtonStyle::Secondary);
     button->set_flex_shrink(0.0f);  // Beside a long title in a narrow column, the title wraps instead.
     button->add_pressed_callback(select_rom);
+    // iOS: no file browser to pick with. The file is dropped in the app's Documents from Finder and found at start (src/ios/ios_roms.cpp).
+#if RUSH2_IOS
+    button->set_enabled(false);
+#endif
     for (const std::string& id : { enabled_option_id, source_option_id, wings_option_id, tracks_option_id, cars_option_id, drones_option_id,
                                     speeds_option_id, odometer_option_id, stunt_option_id, laps_option_id }) {
         page->add_option(wings_config, id);
@@ -708,6 +719,16 @@ void rush2::wings::load_config() {
     load_chosen_source();
     config_loaded = true;
     update_rom_ui();
+    // iOS (src/ios/ios_roms.cpp): the Dreamcast disc in the app's Documents is read into the pack once, on a worker thread, as
+    // if Select ROM had been pressed with it. Nothing happens once the pack is stored or without the variable.
+#if RUSH2_IOS
+    if (const char* disc = std::getenv("RUSH2049_DC_DISC"); disc != nullptr && *disc) {
+        std::error_code ec;
+        if (!std::filesystem::exists(stored_pack_path(), ec) && rush2::rom2049::dc::is_disc_image(std::filesystem::u8path(disc))) {
+            select_dreamcast_disc(std::filesystem::u8path(disc), true);
+        }
+    }
+#endif
     // Test aid (docs/crash_reports.md, 2026-11-04 LOADTLUT fault): RUSH2_TEST_SOURCE_FLIP=<ms> flips Primary Source
     // between N64 and Dreamcast every <ms>, from a thread of its own as the Games tab does from the UI thread.
     if (const char* flip = getenv("RUSH2_TEST_SOURCE_FLIP")) {
